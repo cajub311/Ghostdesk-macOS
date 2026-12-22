@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Did it make it in? Compares every copy (git worktree) of a project with its lead branch. Changes nothing."""
+import argparse, json, os, plistlib, re, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+from xml.parsers.expat import ExpatError
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+GDESK = os.path.join(HERE, "../../gdesk")
+INFO = os.path.expanduser("~/Applications/Ghostdesk.app/Contents/Info.plist")
+# Looking must not write: no index refresh, no file watcher, no fetching of missing parts.
+# Other GIT_ settings are dropped, because GIT_DIR and the like would point git at another project.
+ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}
+
+
+def git(*args):
+    """What git says, or None if it can't."""
+    try:
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], env=ENV, stdin=subprocess.DEVNULL, capture_output=True,
+                           encoding="utf-8", errors="surrogateescape", timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.rstrip("\n") if r.returncode == 0 else None
+
+
+def shared_dir(folder):
+    """The .git folder that all copies of a project share. It tells one project from another."""
+    path = git("-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return path and os.path.realpath(path)
+
+
+def find_lead(repo, wanted):
+    """The branch (None if it is not one) and commit that everything is compared with."""
+    name = wanted or (git(*repo, "symbolic-ref", "--quiet", "HEAD") or "HEAD").removeprefix("refs/heads/")
+    commit = git(*repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}^{{commit}}")
+    if commit and git(*repo, "show-ref", "--verify", f"refs/heads/{name}"):
+        return name, commit
+    commit = git(*repo, "rev-parse", "--verify", "--quiet", name + "^{commit}")
+    if not commit:
+        sys.exit(f"No branch or commit called {wanted}" if wanted else "This project has no commits yet.")
+    return None, commit
+
+
+def find_copies(repo, shared):
+    """Every worktree git knows, even when its folder is gone."""
+    listed = git(*repo, "worktree", "list", "--porcelain", "-z")
+    if listed is None:
+        sys.exit("git can't list the copies of this project.")
+    rows = []
+    for record in listed.split("\0\0"):
+        said = dict(line.partition(" ")[::2] for line in record.split("\0") if line)
+        if "worktree" in said and "bare" not in said:
+            folder, branch, commit = said["worktree"], said.get("branch", ""), said.get("HEAD", "")
+            if os.path.realpath(folder) == shared:  # how git lists a submodule
+                folder = git("-C", folder, "rev-parse", "--path-format=absolute", "--show-toplevel") or folder
+            rows.append(dict(name=os.path.basename(folder), folder=folder, branch=branch.removeprefix("refs/heads/") or None,
+                             commit=commit if commit.strip("0") else None))
+    return rows
+
+
+def count_edits(folder, shared):
+    """(local edits with untracked files, None) or (None, what is wrong with the folder)."""
+    if not os.path.isdir(folder):
+        return None, "folder is missing"
+    # A folder that lost its .git file can sit inside another project, and git would answer for that one.
+    top = git("-C", folder, "rev-parse", "--path-format=absolute", "--show-toplevel")
+    if not top or os.path.realpath(top) != os.path.realpath(folder) or shared_dir(folder) != shared:
+        return None, "git can't read this folder"
+    out = git("-C", folder, "status", "--porcelain", "--untracked-files=all")
+    return (None, "git can't list its edits") if out is None else (len(out.split("\n")) if out else 0, None)
+
+
+def compare(row, repo, shared, lead):
+    edits, problem = count_edits(row["folder"], shared) if row["folder"] else (0, None)
+    ahead = maybe = 0 if row["branch"] else None  # a branch without a commit is just new
+    if row["commit"]:
+        n = git(*repo, "rev-list", "--count", f"{lead}..{row['commit']}")
+        same = git(*repo, "cherry", lead, row["commit"]) if n and n != "0" else ""
+        if n is None or same is None:
+            ahead, maybe, problem = None, None, problem or "git can't compare its commits"
+        else:
+            ahead, maybe = int(n), sum(line.startswith("- ") for line in same.split("\n"))
+    return dict(row, ahead=ahead, maybe=maybe, edits=edits, problem=problem, left=bool(ahead or edits or problem))
+
+
+def find_passes(rows):
+    """What check.sh wrote down: {commit: [{checks, keep, in}]}. Each pass is for one exact commit."""
+    passes = {}
+    for row in rows:
+        try:
+            with open(os.path.join(row["folder"], ".build/passed"), encoding="utf-8", errors="replace") as f:
+                found = re.findall(r"^([0-9a-f]{40,64}) (\d+) (\S+)$", f.read(), re.M)
+        except OSError:
+            continue
+        # The latest pass with chats kept, and the latest without.
+        for (commit, keep), checks in {(commit, keep): checks for commit, checks, keep in found}.items():
+            passes.setdefault(commit, []).append({"checks": int(checks), "keep": keep == "1", "in": row["name"]})
+    return passes
+
+
+def stamp(info, no_stamp):
+    """The commit and local edits a build was made from, or why that is unknown."""
+    commit, edits = info.get("GhostdeskCommit"), info.get("GhostdeskEdits")
+    if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40,64}", commit) and isinstance(edits, int):
+        return dict(commit=commit, edits=edits, why=None)
+    return dict(commit=None, edits=None, why=no_stamp)
+
+
+def installed():
+    """(project it was built from, stamp)"""
+    try:
+        with open(INFO, "rb") as f:
+            info = plistlib.load(f)
+    except (OSError, ValueError, ExpatError):
+        return None, None
+    return info.get("GhostdeskProject"), stamp(info, "That build does not say what it was made from.")
+
+
+def running():
+    """(project it was built from, stamp) from the open app itself, which can be older than the installed file."""
+    try:
+        r = subprocess.run([GDESK, "raw", '{"op": "about"}'], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+        if r.returncode == 0:
+            said = json.loads(r.stdout)
+            info = {"GhostdeskCommit": said["commit"], "GhostdeskEdits": said["edits"]}
+            return said["project"], dict(stamp(info, "That build does not say what it was made from."), pid=said["pid"])
+        old = "Unknown command" in r.stderr
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        old = False
+    return None, dict(stamp({}, "The open app is too old to say." if old else "Ghostdesk is not open or did not answer."), pid=None)
+
+
+def gather(folder, into):
+    shared = shared_dir(folder)
+    repo = ["--git-dir", shared]
+    branch, lead = find_lead(repo, into)
+    rows = find_copies(repo, shared)
+    project = os.path.basename(os.path.dirname(shared) if os.path.basename(shared) == ".git" else shared)
+    taken = {row["branch"] for row in rows}
+    for line in (git(*repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads") or "").split("\n"):
+        commit, _, ref = line.partition(" ")
+        if ref and (name := ref.removeprefix("refs/heads/")) not in taken:
+            rows.append(dict(name=name, folder=None, branch=name, commit=commit))
+
+    with ThreadPoolExecutor(8) as pool:
+        app, live = pool.submit(installed), pool.submit(running)
+        rows = list(pool.map(lambda row: compare(row, repo, shared, lead), rows))
+        (built_from, app), (runs_from, live) = app.result(), live.result()
+    passes = find_passes([row for row in rows if row["folder"]])
+    for row in rows:
+        row["tested"] = passes.get(row["commit"], [])
+
+    folders = {os.path.realpath(row["folder"]) for row in rows if row["folder"]}
+    def ours(path):
+        return bool(path) and (os.path.realpath(path) in folders or shared_dir(path) == shared)
+    # An app too old to name its project is taken to be the installed one's.
+    return dict(at=time.strftime("%-I:%M %p"), project=project, lead=dict(branch=branch, commit=lead, asked=into),
+                installed=app if ours(built_from) else None, running=live if ours(runs_from or built_from) else None,
+                copies=sorted((r for r in rows if r["folder"]), key=lambda r: (not r["left"], r["name"].lower())),
+                branches=[r for r in rows if not r["folder"] and r["left"]])
+
+
+def plural(n, word):
+    return f"{n or 'no'} {word}{'' if n == 1 else 's'}"
+
+
+def show(d):
+    lead = d["lead"]
+    name = lead["branch"] or lead["asked"] or "no branch"
+    def clean(text):
+        return "".join(ch if ch.isprintable() else " " for ch in text)
+    def build(b):
+        if not b["commit"]:
+            return "unknown. " + b["why"]
+        same = [r["name"] for r in d["copies"] if r["commit"] == b["commit"]]
+        return (f"{b['commit'][:7]} with {plural(b['edits'], 'local edit')}. "
+                + ("Same commit as " + ", ".join(same) if same else "No copy is on that commit now"))
+    def cells(r):
+        if r["ahead"] is None:
+            commits = "commits unknown"
+        elif not r["commit"]:
+            commits = "no commits yet"
+        elif r["ahead"]:
+            commits = f"{plural(r['ahead'], 'commit')} not in" + (f", {r['maybe']} of them maybe already in" if r["maybe"] else "")
+        else:
+            commits = "the lead" if lead["branch"] and r["branch"] == lead["branch"] else "all commits in"
+        edits = "" if not r["folder"] else "edits unknown" if r["edits"] is None else plural(r["edits"], "local edit")
+        tests = [f"{t['checks']} checks" + (" with chats kept" if t["keep"] else "") + ("" if t["in"] == r["name"] else f" in {t['in']}")
+                 for t in r["tested"]]
+        tested = "tested: " + (", ".join(tests) or "unknown") + (", not the edits" if tests and r["edits"] else "")
+        return [r["name"], r["branch"] or "no branch", commits, edits, tested, r["problem"] or ""]
+
+    count = "1 copy" if len(d["copies"]) == 1 else f"{len(d['copies'])} copies"
+    print(clean(f"{d['project']}: {count} compared with {name}, commit {lead['commit']}"))
+    if not lead["asked"]:
+        print("That is what the main checkout is on. Use --into BRANCH for another.")
+    for label, key in (("Installed", "installed"), ("Running", "running")):
+        if d[key]:
+            print(clean(f"{label:10} {build(d[key])}" + (f"  (process {d[key]['pid']})" if d[key].get("pid") else "")))
+    groups = (("Work left", [r for r in d["copies"] if r["left"]]), ("Branches with no folder", d["branches"]),
+              ("Nothing left", [r for r in d["copies"] if not r["left"]]))
+    table = {title: [[clean(c) for c in cells(r)] for r in rows] for title, rows in groups}
+    wide = [max(map(len, column)) for column in zip(*(row for rows in table.values() for row in rows))]
+    for title, rows in table.items():
+        if rows:
+            print("\n" + title)
+        for row in rows:
+            print(("  " + "  ".join(c.ljust(w) for c, w in zip(row, wide))).rstrip())
+
+
+def main(args):
+    p = argparse.ArgumentParser(prog="gdesk copies", description=__doc__, allow_abbrev=False)
+    p.add_argument("folder", nargs="?", metavar="FOLDER", help="any folder of the project, otherwise the current one")
+    p.add_argument("--into", metavar="BRANCH", help="the lead branch, otherwise what the main checkout is on")
+    p.add_argument("--json", action="store_true", help="print it as JSON")
+    p.add_argument("--data", action="store_true", help=argparse.SUPPRESS)
+    opts = p.parse_args(args)
+    folder = os.path.abspath(os.path.expanduser(opts.folder or "."))
+    if not os.path.isdir(folder):
+        sys.exit(f"No folder {folder}")
+    if not shared_dir(folder):
+        if opts.folder or not opts.data:
+            sys.exit(f"{folder} is not a git project")
+        folder = HERE  # opened from the Show menu, which has no folder: show Ghostdesk itself
+        if not shared_dir(folder):
+            sys.exit("Open this from a chat in a git project: gdesk panel copies")
+    d = gather(folder, opts.into)
+    print(json.dumps(d)) if opts.json or opts.data else show(d)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

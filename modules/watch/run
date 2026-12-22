@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Wait for a change in any selected chat's status, task or recent files."""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+GDESK = str(Path(__file__).resolve().parents[2] / "gdesk")
+FIELDS = ("status", "task", "files")
+STATES = ("working", "done", "needs you", "failed", "interrupted", "open")
+
+
+def snapshot(ids, remaining):
+    try:
+        p = subprocess.run([GDESK, "who", "--json"], capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=min(10, remaining))
+        if p.returncode:
+            sys.exit("Could not list chats. Check that Ghostdesk is open and run gdesk who.")
+        rows = {c["id"]: c for c in json.loads(p.stdout) if c["id"] in ids}
+        for key in ids:
+            if key not in rows or rows[key]["agent"] == "shell":
+                sys.exit(f"No AI found in #{key}. Check the numbers with gdesk who.")
+            c = rows[key]
+            if not (isinstance(c["status"], str) and isinstance(c["task"], str) and isinstance(c["files"], list)):
+                raise ValueError
+        return rows
+    except subprocess.TimeoutExpired:
+        sys.exit("Listing chats timed out. Try gdesk who or a longer --timeout.")
+    except (OSError, ValueError, KeyError, TypeError):
+        sys.exit("Could not read chat details. Check gdesk who --json.")
+
+
+def watch(ids, until, timeout, interval):
+    end = time.monotonic() + timeout
+    start = None
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            sys.exit(f"No match in {timeout}s. Run gdesk who to see the latest status.")
+        rows = snapshot(ids, remaining)
+        if start is None:
+            start = rows
+        matches = []
+        for key in ids:
+            row = rows[key]
+            status = row["status"] or "open"
+            changed = [f for f in FIELDS if row[f] != start[key][f]]
+            matched = status in until if until else bool(changed)
+            if matched:
+                matches.append(dict(id=key, status=status, changed=changed))
+        if matches:
+            return matches
+        time.sleep(min(interval, max(0, end - time.monotonic())))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="gdesk watch", description=__doc__, allow_abbrev=False)
+    parser.add_argument("chats", nargs="+", metavar="CHAT", help="chat number from gdesk who, e.g. 3 or g42")
+    parser.add_argument("--until", choices=STATES, action="append",
+                        help='wait for any listed state, even now. Repeat to match more, e.g. --until done --until "needs you"')
+    parser.add_argument("--timeout", type=int, default=120, help="total seconds, 1–3600 (default 120)")
+    parser.add_argument("--interval", type=int, default=3, help="seconds between checks, 1–60 (default 3)")
+    parser.add_argument("--json", action="store_true", help="return a list of matches")
+    args = parser.parse_args(argv)
+    if any(not re.fullmatch(r"g?[1-9][0-9]*", x) for x in args.chats):
+        parser.error("Use chat numbers from gdesk who, e.g. gdesk watch 3 g42")
+    if not 1 <= args.timeout <= 3600 or not 1 <= args.interval <= 60:
+        parser.error("--timeout must be 1–3600 and --interval must be 1–60 seconds")
+    matches = watch(dict.fromkeys(args.chats), args.until, args.timeout, args.interval)
+    if args.json:
+        return print(json.dumps(matches))
+    for row in matches:
+        change = ", ".join(row["changed"])
+        status = "".join(c for c in row["status"] if c.isprintable())
+        print(f"#{row['id']}  {status}" + (f"  ·  changed {change}" if change else ""))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

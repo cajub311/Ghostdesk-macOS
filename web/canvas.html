@@ -1,0 +1,597 @@
+<!doctype html><meta charset=utf-8><title>Canvas</title><style>
+*{box-sizing:border-box}body{margin:0;height:100vh;overflow:hidden;background:#14111b;color:#efeaf7;font:15px -apple-system,sans-serif;user-select:none;-webkit-user-select:none}
+#stage{position:absolute;inset:0;touch-action:none;cursor:crosshair}#stage.move{cursor:grab}
+#world{position:absolute;left:0;top:0;transform-origin:0 0}#world>svg{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none}
+iframe{position:absolute;border:0;border-radius:8px;background:#fff;pointer-events:none}iframe.live{pointer-events:auto}
+#bar{position:absolute;left:12px;right:12px;bottom:12px;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;pointer-events:none}
+.g{pointer-events:auto;display:flex;gap:2px;align-items:center;background:#251f31;border-radius:10px;padding:4px}
+button,select,input{font:inherit;color:inherit;background:none;border:0;border-radius:7px;height:32px;padding:0 11px}button:hover{background:#3a3150}button.on{background:#efeaf7;color:#14111b}
+button:disabled{opacity:.5;background:none}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #c08bff}
+.c{width:24px;padding:0;height:24px;border-radius:50%;margin:0 3px;border:2px solid transparent}.c.on{border-color:#fff;background:var(--c)}.c,.c:hover{background:var(--c)}
+input{background:#14111b;width:190px;user-select:text;-webkit-user-select:text}select{max-width:140px;background:#14111b}text{font-family:"Marker Felt","Chalkboard SE",sans-serif}
+#msg{position:absolute;top:12px;left:50%;transform:translateX(-50%);max-width:90%;background:#efeaf7;color:#14111b;padding:6px 14px;border-radius:8px;opacity:0;transition:opacity .2s;pointer-events:none}
+.typing{position:absolute;z-index:9}
+.tick{pointer-events:all;cursor:pointer}
+.tick:focus-visible{outline:2px solid #c08bff}
+#start{display:none;position:absolute;top:32%;left:50%;transform:translate(-50%,-50%);width:min(470px,94%);text-align:center;color:#c7bfd2;pointer-events:none}
+body:not(.comparing):has(#g:empty):not(:has(#world iframe,#over>*,.typing)) #start{display:block}
+#start strong{display:block;font-size:21px;letter-spacing:-.4px;color:#f3eefc;margin-bottom:8px}
+#start button{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;margin:16px 2px 0;border:1px solid #42384f;height:44px}
+#start button::before{font-size:19px;color:#6fe09a;content:'☑'}
+#start button[data-kind=flow]::before{color:#ffcf70;content:'→'}
+#start button[data-kind=table]::before{color:#c08bff;content:'▦'}
+#add{color:#dfc6ff;font-weight:600}
+#tools{flex-wrap:wrap;justify-content:center}
+#compact{display:none}
+#f,#text{min-width:0}
+@media(max-width:480px),(max-height:360px){
+ #tools{display:none}
+ #compact{display:flex}
+ #to{max-width:36%}
+ #bar{max-height:48vh;overflow-y:auto;align-content:flex-start}
+}
+#compose{color:inherit;background:#251f31;border:1px solid #493c59;border-radius:16px;padding:18px;width:min(94%,455px)}
+#compose::backdrop{background:#08070bb3}
+.takingPicture #compose,.takingPicture #compose::backdrop,.takingPicture .typing,.takingPicture #text{opacity:0}
+#compose header,#compose footer{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#compose h2{font-size:19px;margin:0}
+#compose p{color:#c7bfd2;font-size:14px;line-height:1.4}
+#compose textarea{width:100%;font:15px/1.6 -apple-system,sans-serif;padding:10px;color:inherit;background:#14111b;border:1px solid #554665;border-radius:9px;resize:vertical;max-height:40vh;user-select:text;-webkit-user-select:text}
+#compose textarea:focus{outline:2px solid #c08bff}
+#compose footer{margin-top:14px}
+#feedback{font-size:13px;color:#ffcf70}
+#insert{white-space:nowrap;color:#21172e;background:#d4b5ff;font-weight:600}
+@media(max-height:440px){#start strong,#start span{display:none}#start{top:19%}#start button{margin:2px;height:32px}}
+.new{animation:in .5s}@keyframes in{from{opacity:0}}@media(prefers-reduced-motion:reduce){.new{animation:none}}
+@media(max-width:560px){#bar{left:6px;right:6px;bottom:6px;gap:4px}button,select,input{font-size:13px;height:28px;padding:0 7px}.g{padding:3px}.c{width:20px;height:20px;padding:0;margin:0 2px}form{flex:1 1 100%}#text{flex:1;width:0}}
+#review,#versions{display:none}
+#compare{color:#ffda88}
+#timeline{width:clamp(75px,25vw,260px);accent-color:#b794ff}
+#stepNumber{font-size:13px;min-width:48px;text-align:center;font-variant-numeric:tabular-nums}
+.comparing #bar>.g:not(#versions):not(#f),.comparing:not(.framing) #stage{display:none}
+.comparing #versions{display:flex;flex-wrap:wrap;justify-content:center}
+.comparing:not(.framing) #review{display:block;position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+#review *{pointer-events:none!important}
+.comparing.takingPicture #bar,.comparing.takingPicture #msg{visibility:hidden}
+</style><div id=stage><div id=world><svg><g id=g></g><g id=over></g></svg></div></div>
+<div id=start><strong>What are we working on?</strong><span>Draw anywhere, or start with an example.</span>
+<div><button data-kind=checklist>Checklist</button><button data-kind=flow>Flow</button><button data-kind=table>Table</button></div></div>
+<dialog id=compose aria-labelledby=addTitle><form id=quick>
+<header><h2 id=addTitle>Quick draw</h2><select id=kind aria-label="Drawing type"><option value=checklist>Checklist</option><option value=flow>Flow</option><option value=table>Table</option><option value=note>Note</option></select><button type=button id=cancel>Cancel</button></header>
+<p id=tip></p><textarea id=source rows=5 maxlength=8000 aria-label="Drawing content" aria-describedby=tip></textarea>
+<footer><span id=feedback role=status></span><button id=insert>Add to canvas</button></footer>
+</form></dialog>
+<svg id=review aria-label="Circle a detail on the earlier step"></svg>
+<div id=bar><div class=g id=versions>
+<button id=live title="Return to the live canvas (Escape)">Live</button>
+<input id=timeline aria-label="Earlier drawing step" type=range min=0 step=1>
+<output id=stepNumber for=timeline></output>
+<button id=ghost title="Compare with the newest step">Overlay</button>
+<button id=backMark title="Undo a circle (⌘Z)">Undo</button></div><div class=g><button id=add title="Quick draw (Q)">+ Add</button><button id=edit hidden>Edit list</button><button id=duplicate type=button hidden>Duplicate</button></div><div class=g id=tools></div><div class=g id=compact><select id=toolList aria-label="Drawing tool"></select></div><div class=g id=colors></div><div class=g><button id=undo title="Undo (⌘Z)" disabled>Undo</button><button id=redo title="Redo (⇧⌘Z)" disabled>Redo</button><button id=fit>Fit</button><button id=compare title="Compare earlier steps and circle a detail" hidden>Compare</button><button id=clear>Clear</button></div>
+<form class=g id=f><select id=to aria-label="Send to"><option value="">Finding chats…</select><input id=text placeholder="Say something about it"><button id=sendButton>Send</button></form></div><div id=msg role=status></div>
+<script>
+const $=i=>document.getElementById(i),S=$('stage'),NS='http://www.w3.org/2000/svg',post=m=>window.webkit?.messageHandlers?.desk?.postMessage(m)
+const colors=['#ff6b78','#ffcf70','#6fe09a','#6fb8ff','#c08bff','#f3eefc'],uid=()=>'i'+Math.random().toString(36).slice(2,9)
+// Items are replaced, never edited in place, so "still the same object" means "nobody changed it since".
+let items=[],past=[],future=[],step=null,els=new Map(),v={x:40,y:40,k:1},ownView=false,lastTouch=0
+let tool='Pen',color=colors[0],cur=null,grab=null,pan=null,typing=null,space=false,sel=null
+const N=(a,d=0)=>Number.isFinite(+a)&&a!==null&&a!==''?+a:d,get=id=>items.find(i=>i.id===id)??null
+
+// ---- Links: an arrow can name what it joins, {from:"id", to:"id/node"}, and follows when that moves.
+const linked=i=>i.from!=null||i.to!=null
+function target(ref,find=get){const i=find(ref);if(i)return linked(i)?null:size(i)
+ const k=ref.lastIndexOf('/'),d=k>0?find(ref.slice(0,k)):null,b=d?.type=='diagram'?plan(d).box.get(ref.slice(k+1)):null;return b?[d.x+b.x,d.y+b.y,b.w,b.h]:null}
+/** Where a line starts and stops. null when something it joins is gone. */
+function ends(i){if(!linked(i))return[i.x1,i.y1,i.x2,i.y2]
+ const a=i.from!=null?target(i.from):[i.x1,i.y1,0,0],b=i.to!=null?target(i.to):[i.x2,i.y2,0,0];if(!a||!b)return null
+ const mid=q=>[q[0]+q[2]/2,q[1]+q[3]/2],A=mid(a),B=mid(b)
+ const edge=(q,c,o,gap)=>{if(!q[2]&&!q[3])return c;const dx=o[0]-c[0],dy=o[1]-c[1],k=Math.min(.5,(q[2]/2+gap)/(Math.abs(dx)||1e-9),(q[3]/2+gap)/(Math.abs(dy)||1e-9));return[c[0]+dx*k,c[1]+dy*k]}
+ return[...edge(a,A,B,6),...edge(b,B,A,10)]}
+const joins=(i,id)=>[i.from,i.to].some(r=>r!=null&&(r===id||r.startsWith(id+'/')&&!get(r)))
+/** Taking something away takes its arrows too. They go first, so Undo puts the thing back before its arrows. */
+const withLinks=ids=>[...items.filter(i=>linked(i)&&!ids.includes(i.id)&&ids.some(id=>joins(i,id))).map(i=>i.id),...ids]
+
+// ---- Drawing one item
+const el=(n,a={},t)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!=null)e.textContent=t;return e}
+const pen=document.createElement('canvas').getContext('2d'),tw=(s,size)=>{pen.font=size+'px "Marker Felt","Chalkboard SE",sans-serif';return pen.measureText(s).width}
+function wrap(text,size,w){const out=[];for(const line of String(text).split('\n')){let l='';for(let word of line.split(' ')){if(l&&tw(l+' '+word,size)>w){out.push(l);l=''}
+  // Break long links in one forward pass, without splitting surrogate pairs.
+  if(word.length>1&&tw(word,size)>w){let part='';for(const ch of word){if(part&&tw(part+ch,size)>w){out.push(part);part=''}part+=ch}word=part}
+  l=l?l+' '+word:word}out.push(l)}return out}
+const ink=fill=>{if(!fill||fill=='none')return'#f3eefc';pen.fillStyle='#000';pen.fillStyle=fill;const m=/^#(..)(..)(..)$/.exec(pen.fillStyle);return m&&parseInt(m[1],16)*.3+parseInt(m[2],16)*.59+parseInt(m[3],16)*.11>150?'#14111b':'#f3eefc'}
+function lines(g,a,x,y,size,fill,mid,back){a.forEach((l,i)=>g.append(el('text',{x,y:y+(mid?(i-(a.length-1)/2)*size*1.2+size*.34:i*size*1.2+size),'font-size':size,fill,'text-anchor':mid?'middle':'start',...(back?{stroke:'#14111b','stroke-width':7,'stroke-linejoin':'round','paint-order':'stroke'}:{})},l)))}
+function inside(g,text,x,y,w,h,size,fill){let a;for(;;size--){a=wrap(text,size,w-16);if(size<=10||a.length*size*1.2<=h-6)break}lines(g,a,x+w/2,y+h/2,size,fill,1)}
+function head(g,x,y,a,c,w){const s=9+w*2,p=d=>`${x-s*Math.cos(a+d)} ${y-s*Math.sin(a+d)}`;g.append(el('path',{d:`M${p(.5)}L${x} ${y}L${p(-.5)}`,stroke:c,'stroke-width':w,fill:'none','stroke-linecap':'round','stroke-linejoin':'round'}))}
+function smooth(p){if(p.length<3)return'M'+p.map(q=>q.join(' ')).join('L')+(p.length==1?'l.1 0':'');let d=`M${p[0].join(' ')}`;for(let i=1;i<p.length-1;i++)d+=`Q${p[i].join(' ')} ${(p[i][0]+p[i+1][0])/2} ${(p[i][1]+p[i+1][1])/2}`;return d+`L${p.at(-1).join(' ')}`}
+function round(p){let d='M'+p[0].join(' ');for(let i=1;i<p.length-1;i++){const[a,b,c]=[p[i-1],p[i],p[i+1]],to=q=>{const l=Math.hypot(q[0]-b[0],q[1]-b[1])||1,r=Math.min(12,l/2)/l;return[b[0]+(q[0]-b[0])*r,b[1]+(q[1]-b[1])*r].join(' ')};d+=`L${to(a)}Q${b.join(' ')} ${to(c)}`}return d+'L'+p.at(-1).join(' ')}
+
+// Diagram: left to right by distance from the start. Arrows that skip a column get their own slot in it,
+// arrows that go back run underneath, and boxes with no arrows sit in rows below.
+const plans=new WeakMap()
+function plan(i){if(plans.has(i))return plans.get(i)
+ const box=new Map(),out=new Map();for(const n of i.nodes){const a=wrap(n.label??n.id,19,230);box.set(n.id,{n,a,w:Math.max(110,...a.map(l=>tw(l,19)+36)),h:Math.max(64,a.length*23+28),lv:0});out.set(n.id,[])}
+ const E=i.edges.filter(e=>box.has(e[0])&&box.has(e[1])).map(([a,b,l])=>({a,b,l:l??'',back:a===b}));E.forEach(e=>out.get(e.a).push(e))
+ const seen=new Map(),order=[],visit=id=>{seen.set(id,1);for(const e of out.get(id)){if(seen.get(e.b)==1)e.back=true;else if(!seen.has(e.b))visit(e.b)}seen.set(id,2);order.unshift(id)}
+ const aimed=new Set(E.map(e=>e.b));for(const id of box.keys())if(!aimed.has(id))visit(id);for(const id of box.keys())if(!seen.has(id))visit(id)
+ for(const id of order)for(const e of out.get(id))if(!e.back)box.get(e.b).lv=Math.max(box.get(e.b).lv,box.get(id).lv+1)
+ const cols=[],tied=new Set(E.flatMap(e=>[e.a,e.b])),loose=[];for(const[id,b]of box)tied.has(id)?(cols[b.lv]??=[]).push(b):loose.push(b)
+ for(const e of E){if(e.back)continue;const A=box.get(e.a),B=box.get(e.b);e.path=[A];for(let k=A.lv+1;k<B.lv;k++){const s={w:0,h:22,slot:1};cols[k].push(s);e.path.push(s)}e.path.push(B);for(let k=1;k<e.path.length;k++)(e.path[k].from??=[]).push(e.path[k-1])}
+ let x=E.some(e=>e.back)?40:0,H=0;cols.forEach((c,k)=>{if(k){c.forEach(b=>b.want=b.from?b.from.reduce((s,f)=>s+f.y+f.h/2,0)/b.from.length:0);c.sort((a,b)=>a.want-b.want)}
+  let y=0;const t=c.reduce((s,b)=>s+b.h+40,-40);for(const b of c){b.y=y-t/2;b.x=x;y+=b.h+40}
+  c.w=Math.max(...c.map(b=>b.w));c.x=x;const L=E.filter(e=>!e.back&&e.l&&box.get(e.a).lv==k).map(e=>tw(e.l,15)+56);x+=c.w+Math.max(90,...L)})
+ const all=cols.flat(),top=Math.min(0,...all.map(b=>b.y))-(E.some(e=>e.a===e.b)?46:0);all.forEach(b=>{b.y-=top;H=Math.max(H,b.y+b.h)});let W=cols.length?cols.at(-1).x+cols.at(-1).w:0
+ let lane=H;for(const e of E){const A=box.get(e.a),B=box.get(e.b),ca=cols[A.lv];if(e.a===e.b){const m=A.x+A.w/2;e.d=`M${m-22} ${A.y-3}C${m-34} ${A.y-46} ${m+34} ${A.y-46} ${m+22} ${A.y-7}`;e.tip=[m+22,A.y-6,Math.PI*.6];e.at=[m,A.y-42];continue}
+  if(e.back){lane+=30;const r=ca.x+ca.w+22,l=B.x-26,y=B.y+B.h/2+14;e.d=round([[A.x+A.w+4,A.y+A.h/2+14],[r,A.y+A.h/2+14],[r,lane],[l,lane],[l,y],[B.x-6,y]]);e.tip=[B.x-6,y,0];e.at=[(l+r)/2,lane];W=Math.max(W,r+4);continue}
+  let d=`M${A.x+A.w+4} ${A.y+A.h/2}`,px=ca.x+ca.w+4,py=A.y+A.h/2;e.path.slice(1).forEach((b,k)=>{const c=cols[A.lv+k+1],qx=c.x-(b.slot?0:7),qy=b.y+b.h/2,m=(px+qx)/2;d+=`H${px}C${m} ${py} ${m} ${qy} ${qx} ${qy}`;if(!k)e.at=[m,(py+qy)/2];px=c.x+c.w;py=qy});e.d=d;e.tip=[B.x-6,py,0]}
+ if(lane>H)H=lane+14
+ if(loose.length){let lx=0,ly=H?H+40:0,rh=0;const most=Math.max(W,700);for(const b of loose){if(lx&&lx+b.w>most){lx=0;ly+=rh+30;rh=0}b.x=lx;b.y=ly;lx+=b.w+30;rh=Math.max(rh,b.h);W=Math.max(W,b.x+b.w)}H=ly+rh}
+ const p={box,E,w:W,h:H};plans.set(i,p);return p}
+
+function chart(g,i){const V=i.values,mx=Math.max(0,...V),mn=Math.min(0,...V),st=(i.w-20)/V.length,L=i.x+10,T=i.y+(i.title?58:28),H=i.y+i.h-(i.labels?34:14)-(mn<0?18:0)-T,y=a=>T+H*(mx-a)/((mx-mn)||1),say=a=>a.toLocaleString('en-US',{maximumFractionDigits:2}),line=i.kind=='line'
+ if(i.title)lines(g,[i.title],i.x+10,i.y,20,'#f3eefc');g.append(el('path',{d:`M${L} ${y(0)}h${i.w-20}`,stroke:'#6b6180','stroke-width':2}))
+ if(line)g.append(el('path',{d:'M'+V.map((a,k)=>`${L+st*(k+.5)} ${y(a)}`).join('L'),stroke:i.color,'stroke-width':4,fill:'none','stroke-linejoin':'round'}))
+ // Too many to label them all: show every 2nd, 3rd… so words never run into each other.
+ const every=(words,size)=>Math.max(1,Math.ceil((Math.max(...words.map(w=>Math.min(w.length>14?90:999,tw(w,size))))+6)/st)),vs=V.map(say),nv=every(vs,15),names=V.map((_,k)=>String(i.labels?.[k]??'')),nn=every(names,14),room=st*nn-4
+ V.forEach((a,k)=>{const x=L+st*(k+.5);g.append(line?el('circle',{cx:x,cy:y(a),r:Math.min(5,Math.max(2.5,st/3)),fill:i.color}):el('rect',{x:x-st*.34,y:Math.min(y(a),y(0)),width:st*.68,height:Math.max(1,Math.abs(y(a)-y(0))),rx:Math.min(3,st*.2),fill:i.color}))
+  if(k%nv==0)lines(g,[vs[k]],x,y(a)+(a<0?14:-13),15,'#f3eefc',1,line);if(k%nn==0&&names[k]){let t=names[k];while(t.length>1&&tw(t,14)>room)t=t.slice(0,-2)+'…';lines(g,[t],x,i.y+i.h-14,14,'#c9bfdb',1)}})}
+
+const grids=new WeakMap()
+function grid(i){let p=grids.get(i);if(p)return p;const n=Math.max(1,...i.rows.map(r=>r.length)),W=Array.from({length:n},(_,c)=>Math.min(360,Math.max(60,...i.rows.map(r=>Math.max(...String(r[c]??'').split('\n').map(l=>tw(l,18)))+30))))
+ const cells=i.rows.map(r=>W.map((w,c)=>wrap(r[c]??'',18,w-24))),H=cells.map(r=>Math.max(...r.map(a=>a.length))*21.6+18),top=i.title?40:0
+ p={W,H,cells,top,w:W.reduce((a,b)=>a+b),h:H.reduce((a,b)=>a+b,top)};grids.set(i,p);return p}
+function table(g,i){const p=grid(i);if(i.title)lines(g,[i.title],i.x+4,i.y,22,'#f3eefc');let y=i.y+p.top
+ g.append(el('rect',{x:i.x,y,width:p.w,height:p.h-p.top,rx:8,fill:'#251f31',stroke:i.color,'stroke-width':2}))
+ p.cells.forEach((r,k)=>{if(k)g.append(el('path',{d:`M${i.x} ${y}h${p.w}`,stroke:k==1?i.color:'#4a4060','stroke-width':k==1?2:1}));let x=i.x
+  r.forEach((a,c)=>{lines(g,a,x+13,y+7,18,k?'#f3eefc':i.color);x+=p.W[c]});y+=p.H[k]})}
+const rows=i=>i.w?wrap(i.text,i.size,i.w):String(i.text).split('\n')
+
+// A list is a single movable drawing. Ticking a row uses the same save and undo as a pen stroke.
+const lists=new WeakMap()
+function checklistSize(i){
+ if(lists.has(i))return lists.get(i)
+ const title=wrap(i.title||'Checklist',21,315),top=title.length*25+36
+ let y=top
+ const tasks=i.tasks.map(t=>{const a=wrap(t.text,18,374),row={a,y};y+=a.length*22+17;return row})
+ const layout={title,top,tasks,h:y+8,w:440};lists.set(i,layout);return layout
+}
+function checklist(g,i){
+ const {title,top,tasks,h,w}=checklistSize(i),done=i.tasks.filter(t=>t.done).length,total=tasks.length
+ const o=el('g',{transform:'translate('+i.x+' '+i.y+')'});g.append(o)
+ o.append(el('rect',{width:w,height:h,rx:16,fill:'#242032',stroke:'#514661','stroke-width':1.5}))
+ lines(o,title,20,12,21,'#f6f2fc')
+ o.append(el('text',{x:w-20,y:33,fill:'#83e8b0','font-size':17,'text-anchor':'end'},done+' / '+total))
+ for(const [width,fill] of [[w-40,'#463c56'],[(w-40)*done/total,'#76dda6']])o.append(el('rect',{x:20,y:top-11,width,height:4,rx:2,fill}))
+ tasks.forEach(({a,y},n)=>{
+  const t=i.tasks[n],tick=el('g',{class:'tick',tabindex:0,role:'checkbox','aria-checked':t.done,'aria-label':t.text})
+  tick.append(el('rect',{x:10,y:y+1,width:38,height:38,fill:'transparent'}),el('rect',{x:19,y:y+10,width:20,height:20,rx:5,fill:t.done?'#76dda6':'none',stroke:t.done?'#76dda6':'#b7a8ca','stroke-width':2}))
+  if(t.done)tick.append(el('path',{d:'M24 '+(y+20)+' l4 4 7 -8',stroke:'#13291f','stroke-width':2.5,fill:'none'}))
+  lines(o,a,51,y+6,18,t.done?'#aaa1b8':'#f3eefc');o.append(tick)
+  function toggle(keyboard){
+   if(get(i.id)!==i||cur||grab||pan)return
+   const updated=i.tasks.map((row,k)=>k===n?{...row,done:!row.done,marked:true}:row)
+   change([[i.id,{...i,tasks:updated,edited:'User'}]])
+   if(keyboard)els.get(i.id)?.querySelectorAll('.tick')[n]?.focus({preventScroll:true})
+  }
+  tick.onpointerdown=e=>e.stopPropagation()
+  tick.onclick=()=>toggle(false)
+  tick.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();e.stopPropagation();if(!e.repeat)toggle(true)}}
+ })
+}
+
+function render(i){const c=i.color,t=i.type
+ if(t=='html'){const e=document.createElement('iframe');e.setAttribute('sandbox','allow-scripts')
+  e.loaded=new Promise(done=>e.addEventListener('load',()=>done(),{once:true}));e.srcdoc=i.html;e.title=i.by||'page';e.style.cssText=`left:${i.x}px;top:${i.y}px;width:${i.w}px;height:${i.h}px`;return e}
+ const g=el('g'),s={stroke:c,'stroke-width':i.width,fill:i.fill||'none','stroke-linejoin':'round','stroke-linecap':'round'}
+ if(t=='marker'||t=='highlight')canvasMarks.render(g,i)
+ if(t=='pen')g.append(el('path',{d:smooth(i.points),...s}))
+ if(t=='line'||t=='arrow'){const q=ends(i);if(!q)return g;const[x1,y1,x2,y2]=q;g.append(el('path',{d:`M${x1} ${y1}L${x2} ${y2}`,...s}));if(t=='arrow')head(g,x2,y2,Math.atan2(y2-y1,x2-x1),c,i.width);if(i.label)lines(g,[i.label],(x1+x2)/2,(y1+y2)/2,i.size||18,c,1,1)}
+ if(t=='rect')g.append(el('rect',{x:i.x,y:i.y,width:i.w,height:i.h,rx:8,...s}))
+ if(t=='ellipse')g.append(el('ellipse',{cx:i.x+i.w/2,cy:i.y+i.h/2,rx:i.w/2,ry:i.h/2,...s}))
+ if((t=='rect'||t=='ellipse')&&i.label!=null){const q=t=='ellipse'?.15:0;inside(g,i.label,i.x+i.w*q,i.y+i.h*q,i.w*(1-2*q),i.h*(1-2*q),i.size||20,ink(i.fill))}
+ if(t=='text')lines(g,rows(i),i.x,i.y,i.size,c)
+ if(t=='checklist')checklist(g,i)
+ if(t=='image')g.append(el('image',{x:i.x,y:i.y,width:i.w,height:i.h,href:i.src}))
+ if(t=='diagram'){const p=plan(i),o=el('g',{transform:`translate(${i.x} ${i.y})`});g.append(o);for(const e of p.E){o.append(el('path',{d:e.d,stroke:'#ffcf70','stroke-width':3,fill:'none','stroke-linecap':'round'}));head(o,...e.tip,'#ffcf70',3)}
+  for(const{x,y,w,h,a,n}of p.box.values()){o.append(el('rect',{x,y,width:w,height:h,rx:10,fill:n.fill||'#251f31',stroke:n.color||c,'stroke-width':3}));lines(o,a,x+w/2,y+h/2,19,ink(n.fill),1)}
+  for(const e of p.E)if(e.l)lines(o,[e.l],...e.at,15,'#ffcf70',1,1)}
+ if(t=='chart')chart(g,i)
+ if(t=='table')table(g,i)
+ return g}
+const sizes=new WeakMap()
+/** [x, y, w, h], or null for an arrow whose ends are gone. */
+function size(i){if(linked(i)){const q=ends(i);return q&&[Math.min(q[0],q[2]),Math.min(q[1],q[3]),Math.abs(q[2]-q[0]),Math.abs(q[3]-q[1])]}
+ let b=sizes.get(i);if(b)return b;const t=i.type
+ if(t=='pen'){let[x,y]=i.points[0],X=x,Y=y;for(const[a,c]of i.points){x=Math.min(x,a);y=Math.min(y,c);X=Math.max(X,a);Y=Math.max(Y,c)}b=[x,y,X-x,Y-y]}
+ else if(t=='line'||t=='arrow')b=[Math.min(i.x1,i.x2),Math.min(i.y1,i.y2),Math.abs(i.x2-i.x1),Math.abs(i.y2-i.y1)]
+ else if(t=='text'){const l=rows(i);b=[i.x,i.y,Math.max(...l.map(a=>tw(a,i.size))),l.length*i.size*1.2]}
+ else if(t=='checklist'){const p=checklistSize(i);b=[i.x,i.y,p.w,p.h]}
+ else if(t=='diagram'){const p=plan(i);b=[i.x,i.y,p.w,p.h]}else if(t=='table'){const p=grid(i);b=[i.x,i.y,p.w,p.h]}else b=[i.x,i.y,i.w,i.h]
+ sizes.set(i,b);return b}
+function box(list=items){let x=1/0,y=1/0,X=-1/0,Y=-1/0;list=list.filter(size);for(const i of list){const b=size(i);x=Math.min(x,b[0]);y=Math.min(y,b[1]);X=Math.max(X,b[0]+b[2]);Y=Math.max(Y,b[1]+b[3])}return list.length?[x,y,X-x,Y-y]:[0,0,0,0]}
+
+// ---- Changing the board
+function mount(i,at,fresh){const old=els.get(i.id)
+ // Keep live previews and their unsaved edits in place when moving or undoing a move.
+ if(i.type=='html'&&old?.tagName=='IFRAME'&&old.srcdoc===i.html){
+  Object.assign(old.style,{left:i.x+'px',top:i.y+'px',width:i.w+'px',height:i.h+'px',translate:''})
+  return
+ }
+ const e=render(i);if(i.type=='html')faults.delete(i.id);if(fresh)e.classList.add('new');els.set(i.id,e)
+ if(old&&old.tagName==e.tagName)old.replaceWith(e);else{old?.remove();if(i.type=='html')$('world').insertBefore(e,$('world').lastChild);else{let n=null;for(let k=at+1;k<items.length&&!n;k++)if(items[k].type!='html')n=els.get(items[k].id)??null;$('g').insertBefore(e,n)}}}
+/** Puts `after` in place of whatever has this id (null removes it) and returns what changed. */
+function put(id,after,at,fresh){const k=items.findIndex(i=>i.id===id),before=k<0?null:items[k];if(!before&&!after)return null
+ if(!after){items.splice(k,1);els.get(id)?.remove();els.delete(id)}else if(before){items[k]=after;mount(after,k,fresh)}else{at=Math.min(at??items.length,items.length);items.splice(at,0,after);mount(after,at,fresh)}
+ items.forEach((i,n)=>{if(linked(i)&&i.id!==id&&joins(i,id))mount(i,n)})
+ if(sel===id)outline();return{id,before,after,at:k}}
+function send(changes){if(changes.some(Boolean))compare.record()
+ const order=[],set=[],del=new Set(changes.filter(Boolean).map(c=>c.id))
+ for(const i of items){order.push(i.id);if(del.delete(i.id))set.push([i.id,JSON.stringify(i)])}
+ post({op:'save',set:Object.fromEntries(set),del:[...del],order})}
+function historyButtons(){$('undo').disabled=!past.length;$('redo').disabled=!future.length}
+function record(stack,c){if(!c.length)return;stack.push(c);if(stack.length>200)stack.shift();historyButtons()}
+function remember(c){c=c.filter(Boolean);if(step)step.push(...c);else if(c.length){future=[];record(past,c)}}
+function change(list){const gone=list.filter(c=>!c[1]).map(c=>c[0]);list=[...withLinks(gone).map(id=>[id,null]),...list.filter(c=>c[1])];const c=list.map(([id,after])=>put(id,after));remember(c);if(!step)send(c)}
+/** Keep an inverse only for the edits we can still apply. Later work by another chat or window wins. */
+function replay(from,to,verb){if(cur||pan||grab)return
+ while(from.length){const applied=[];for(const c of from.pop().reverse())if(get(c.id)===c.after)applied.push(put(c.id,c.before,c.at))
+  if(applied.length){record(to,applied);return send(applied)}}
+ historyButtons();say('Nothing to '+verb)}
+const undo=()=>replay(past,future,'undo'),redo=()=>replay(future,past,'redo')
+function clean(o,saved=false,pending){const i={...o},t=i.type,need=(ok,s)=>{if(!ok)throw new Error(`${t} needs ${s}`)},num=a=>{if(i[a]!=null&&i[a]!=='')i[a]=+i[a];return Number.isFinite(i[a])}
+ const checkFill=shape=>{if(shape.fill==null)return
+  if(shape.fill===false||shape.fill===''){delete shape.fill;return}
+  if(typeof shape.fill=='string'&&(shape.fill=='none'||CSS.supports('color',shape.fill)))return
+  // An older board may have saved a boolean. Keep its outline visible.
+  if(saved)delete shape.fill;else throw new Error(`${t} fill needs a color like "#6fe09a" or "none".`)}
+ checkFill(i)
+ if(typeof i.color!='string')i.color='#c08bff';i.width=N(i.width,4)
+ if(t=='marker'||t=='highlight')return canvasMarks.clean(i,pending)
+ if(t=='pen'){need(Array.isArray(i.points)&&i.points.length&&i.points.every(p=>Array.isArray(p)&&p.length>1&&p.every(Number.isFinite)),'points: [[x,y],...]');return i}
+ if(t=='line'||t=='arrow'){for(const[k,x,y]of[['from','x1','y1'],['to','x2','y2']])if(i[k]!=null){i[k]=String(i[k]);delete i[x];delete i[y]}else{delete i[k];need(num(x)&&num(y),'x1 y1 x2 y2, or from and to with the ids it joins')}return i}
+ if(!['rect','ellipse','text','image','html','diagram','chart','table','checklist'].includes(t))throw new Error('Unknown type '+t+'. Use pen line arrow rect ellipse text image html diagram chart table checklist marker highlight')
+ i.x=N(i.x);i.y=N(i.y)
+ if(t=='checklist'){
+  need(Array.isArray(i.tasks)&&i.tasks.length&&i.tasks.length<=100,'1 to 100 tasks')
+  need(i.title==null||typeof i.title=='string'&&i.title.length<=120,'a title up to 120 characters')
+  i.tasks=i.tasks.map(row=>{
+   if(typeof row=='string')row={text:row}
+   need(typeof row?.text=='string'&&row.text.trim()&&row.text.length<=500,'text for each task, up to 500 characters')
+   need(row.done===undefined||typeof row.done=='boolean','done set to true or false')
+   return{text:row.text.trim(),done:!!row.done,...(row.marked===true?{marked:true}:{})}
+  })
+  delete i.w;delete i.h;return i
+ }
+ // The box layout shrinks labels a point at a time. Invalid or enormous sizes must terminate too.
+ if((t=='rect'||t=='ellipse')&&i.size!=null)i.size=Math.max(1,Math.min(256,N(i.size,20)))
+ if(t=='text'){need(i.text!=null,'text');i.size=N(i.size,24);i.w=Math.max(0,N(i.w));if(!i.w)delete i.w;return i}
+ if(t=='table'){need(Array.isArray(i.rows)&&i.rows.length&&i.rows.every(Array.isArray),'rows: [["Name","Speed"],["cat","fast"]], first row is the heading');delete i.w;delete i.h;return i}
+ if(t=='image')need(/^data:image\//.test(i.src),'src as a data:image address (or use: gdesk draw --image FILE)')
+ if(t=='html')need(typeof i.html=='string','html')
+ if(t=='chart'){need(Array.isArray(i.values)&&i.values.length&&i.values.every(a=>a!==null&&a!==''&&Number.isFinite(+a)),'values: [numbers]');i.values=i.values.map(Number)}
+ if(t=='diagram'){
+  need(Array.isArray(i.nodes)&&i.nodes.length,'nodes: [{id,label}]')
+  // Layout keys nodes by string ID. Catch collisions before they hide a box, but still open older boards.
+  const ids=new Set(),valid=id=>id!=null&&typeof id!='object'&&String(id).trim().length
+  i.nodes=i.nodes.map((n,k)=>{
+   const object=n&&typeof n=='object',key=object?n.id??n.label:n
+   if(!saved)need(valid(key),`an id or label for node ${k+1}`)
+   const node=object?{...n,id:String(key)}:{id:String(key),label:String(key)}
+   if(!saved&&ids.has(node.id))throw new Error(`diagram has duplicate node id "${node.id}". Give each node a unique id.`)
+   ids.add(node.id);checkFill(node);return node})
+  need(i.edges==null||Array.isArray(i.edges),'edges: [[from,to,label]]')
+  i.edges=(i.edges??[]).map((e,k)=>{
+   const [a,b,l]=Array.isArray(e)?e:[e?.from,e?.to,e?.label]
+   if(!saved){
+    need(valid(a)&&valid(b),`from and to ids for edge ${k+1}`)
+    for(const id of [a,b])if(!ids.has(String(id)))throw new Error(`diagram has an edge to "${id}", but no node with that id`)}
+   return[String(a),String(b),...(l==null?[]:[String(l)])]})
+  delete i.w;delete i.h;return i}
+ i.w=N(i.w,t=='html'?480:t=='chart'?Math.min(1100,Math.max(440,i.values.length*30)):180);i.h=N(i.h,t=='html'?320:t=='chart'?280:100)
+ if(i.w<0){i.x+=i.w;i.w=-i.w}if(i.h<0){i.y+=i.h;i.h=-i.h}return i}
+/** Keeps the picture's own shape inside w × h, and shrinks huge photos so the board stays quick. */
+async function picture(o){const im=new Image();await new Promise((ok,no)=>{im.onload=ok;im.onerror=()=>no(new Error('That picture could not be opened'));im.src=o.src})
+ const W=im.naturalWidth||480,H=im.naturalHeight||360,k=Math.min(o.w?o.w/W:o.h?1/0:Math.min(1,900/W),o.h?o.h/H:1/0);let src=o.src
+ if(src.length>3e6&&/^data:image\/(png|jpe?g|webp|heic|tiff)/.test(src)){const c=document.createElement('canvas'),q=Math.min(1,2000/Math.max(W,H));c.width=W*q;c.height=H*q;c.getContext('2d').drawImage(im,0,0,c.width,c.height);const s=c.toDataURL(/^data:image\/png/.test(src)?'image/png':'image/jpeg',.9);if(s.length<src.length)src=s}
+ return{...o,src,w:Math.round(W*k),h:Math.round(H*k)}}
+/** Reserve the final sizes of positioned items first, including moves and resizes in this batch.
+    Keep this and the actual inserts together, after all images have loaded, so callers see each other's work. */
+function arrange(todo,auto){if(!auto.size)return
+ let left=Infinity,bottom=-Infinity;const rows=[]
+ const pad=i=>['pen','line','arrow','rect','ellipse'].includes(i.type)?Math.max(0,i.width/2):0
+ function reserve(i){const b=size(i);if(!b||linked(i))return;const[x,y,w,h]=b,p=pad(i);left=Math.min(left,x);bottom=Math.max(bottom,y+h+p);rows.push([y-p,y+h+p,x+w+p])}
+ for(const i of items)if(!todo.has(i.id))reserve(i)
+ for(const [id,i]of todo)if(i&&!auto.has(id))reserve(i)
+ for(const [id,missing]of auto){const i=todo.get(id),p=pad(i)
+  if(missing.y)i.y=rows.length?bottom+40+p:0
+  if(missing.x){i.x=rows.length?left:0
+   // If only the row was specified, grow that row to the right.
+   if(!missing.y){const end=i.y+size({...i})[3]+p
+    for(const [top,base,right]of rows)if(i.y-p<base&&end>top)i.x=Math.max(i.x,right+40+p)}}
+  reserve(i)}}
+/** What AIs call. Everything is checked first, so one bad item changes nothing. */
+async function draw(list,by){list=await Promise.all((Array.isArray(list)?list:[list]).map(o=>o?.type=='image'&&/^data:image\//.test(o.src)?picture(o):o))
+ const todo=new Map(),auto=new Map(),out=[];for(const o of list){if(!o||typeof o!='object')throw new Error('Each item must look like {"type":...}')
+  const id=o.id==null||o.id===''?uid():String(o.id),had=todo.has(id)?todo.get(id):get(id)
+  if(o.type=='remove'){if(!had)throw new Error('No item '+id);for(const x of withLinks([id])){todo.set(x,null);auto.delete(x)}continue}
+  const i=clean({...had,...o,id,...(had?{by:had.by}:{by}),...(had&&had.by!=by?{edited:by}:{})},false,todo)
+  // Respect manual checks during a progress refresh, even if the AI reordered tasks.
+  if(i.type=='checklist'&&had?.type=='checklist'&&o.tasks){
+   const previous=[...had.tasks]
+   i.tasks=i.tasks.map(row=>{const k=previous.findIndex(t=>t.text===row.text)
+    if(k<0)return row
+    const [old]=previous.splice(k,1);return old.marked?old:row})
+  }
+  if('x'in i){const prev=auto.get(id),x=(!had||prev?.x)&&o.x==null,y=(!had||prev?.y)&&o.y==null
+   if(x||y)auto.set(id,{x,y});else auto.delete(id)}
+  todo.set(id,i);out.push(id)}
+ const find=id=>todo.has(id)?todo.get(id):get(id)
+ for(const i of todo.values())if(i&&linked(i))for(const r of[i.from,i.to])if(r!=null&&!target(r,find))throw new Error(`${i.type} joins "${r}", but nothing on the canvas has that id. Ids: gdesk canvas read`)
+ arrange(todo,auto)
+ const c=[...todo].map(([id,i])=>put(id,i,undefined,true)).filter(Boolean);send(c)
+ // Undo is for the user's own steps, plus anything of their that an AI changed or took away.
+ record(past,c.filter(a=>a.before?.by=='User'))
+ const shown=c.map(a=>a.after).filter(Boolean);aimAt(by,shown);reveal(by,shown)
+ // A page with a mistake in it just looks blank, so say what went wrong.
+ const pages=shown.filter(i=>i.type=='html');if(pages.length){const wait=ms=>new Promise(r=>setTimeout(r,ms));await drawn(pages.map(i=>els.get(i.id)).filter(Boolean));await wait(80);await Promise.all(pages.filter(i=>faults.get(i.id)?.some(muted)).map(explain))}
+ return[out.join(' ')||'removed',...pages.flatMap(i=>(faults.get(i.id)||[]).map(t=>`Page error in ${i.id}: ${t}`))].join('\n')}
+/** WebKit calls every error in a sandboxed page "Script error." Look again to name the real one: read each script
+    without running it, then run a page that has just one script in a hidden, equally sandboxed copy that catches it. */
+const muted=t=>/^Script error/.test(t)
+async function explain(i){const scripts=/(<script\b(?![^>]*\b(?:src|type)\s*=)[^>]*>)([\s\S]*?)(<\/script>)/gi,all=[...i.html.matchAll(scripts)];let why=''
+ for(const s of all)try{new Function(s[2])}catch(e){why=String(e);break}
+ if(!why&&all.length==1){const f=document.createElement('iframe'),tell="parent.postMessage({ghostdeskProbe:String(e)+(e&&e.line?' (line '+e.line+')':'')},'*')"
+  f.setAttribute('sandbox','allow-scripts');f.style.cssText=`left:-9999px;width:${i.w}px;height:${i.h}px;visibility:hidden`
+  f.srcdoc=i.html.replace(scripts,(m,a,b,c)=>a+'try{'+b+'\n}catch(e){'+tell+'}'+c)
+  why=await new Promise(done=>{const hear=e=>{if(e.source===f.contentWindow&&typeof e.data?.ghostdeskProbe=='string')end(e.data.ghostdeskProbe)},end=t=>{removeEventListener('message',hear);f.remove();done(t)};addEventListener('message',hear);document.body.append(f);setTimeout(end,700,'')})}
+ faults.set(i.id,[...(faults.get(i.id)||[]).filter(t=>!muted(t)),why.slice(0,300)||'A script failed, and WebKit hides why. Wrap it in try/catch and show the error on the page.'])}
+// Errors from pages on the canvas, sent up by the script the app adds to each one.
+const faults=new Map();addEventListener('message',e=>{const t=e.data?.ghostdeskError;if(typeof t!='string')return
+ for(const[id,f]of els)if(f.contentWindow&&f.contentWindow===e.source){const a=faults.get(id)||[];if(a.length<5&&!a.includes(t.slice(0,300)))faults.set(id,[...a,t.slice(0,300)])}})
+function wipe(){const c=[...items].reverse().map(i=>put(i.id,null));if(c.length){remember(c);send(c)}return'cleared (Undo brings it back)'}
+
+// ---- What an AI reads
+/** Lists every item, and says what each of the user's marks is pointing at, around or on. */
+function read(){const spots=[];for(const i of items){const b=size(i);if(!b||linked(i))continue;spots.push([i.id,b,i.id]);if(i.type=='diagram')for(const[id,n]of plan(i).box)spots.push([i.id+'/'+id,[i.x+n.x,i.y+n.y,n.w,n.h],i.id])}
+ const area=s=>s[1][2]*s[1][3],mid=([x,y,w,h])=>[x+w/2,y+h/2],has=([x,y,w,h],[a,b],m=0)=>a>=x-m&&a<=x+w+m&&b>=y-m&&b<=y+h+m
+ const under=(i,p,m)=>spots.filter(s=>s[2]!==i.id&&has(s[1],p,m)).sort((a,b)=>area(a)-area(b))[0]?.[0],at=([x,y])=>[x*v.k+v.x,y*v.k+v.y]
+ return'['+items.map(i=>{const b=size(i)||[0,0,0,0],o={id:i.id,type:i.type,by:i.by,...i,box:b.map(Math.round)},[x,y]=at(b),[X,Y]=at([b[0]+b[2],b[1]+b[3]]);if(X<0||Y<0||x>innerWidth||y>innerHeight)o.offscreen=true
+  delete o.selection
+  if(i.id===sel&&!o.offscreen)o.selection=canvasContext()
+  if(faults.has(i.id))o.errors=faults.get(i.id);if(o.src)o.src='(picture)';if(o.html?.length>400)o.html=o.html.slice(0,400)+'…'
+  if(o.points){const n=o.points.length,e=Math.max(1,Math.ceil(n/12));o.points=o.points.filter((_,k)=>k%e==0||k==n-1).map(p=>p.map(Math.round))}
+  if(i.by=='User'&&!linked(i)){const put=(k,a)=>{if(a?.length)o[k]=a}
+   if(i.type=='arrow'||i.type=='line'){put('from',under(i,[i.x1,i.y1],30));put('to',under(i,[i.x2,i.y2],30))}
+   else if(i.type=='text')put('on',under(i,mid(b)))
+   else{const p=i.points,loop=!p||Math.hypot(p[0][0]-p.at(-1)[0],p[0][1]-p.at(-1)[1])<Math.max(b[2],b[3])*.35&&Math.min(b[2],b[3])>15
+    const round=loop?spots.filter(s=>s[2]!==i.id&&has(b,mid(s[1]))&&area(s)<b[2]*b[3]*1.5).map(s=>s[0]).slice(0,20):[];round.length?put('around',round):put('on',under(i,mid(b)))}}
+  return JSON.stringify(o)}).join(',\n')+']'}
+
+// ---- The view
+const place=()=>{$('world').style.transform=`translate(${v.x}px,${v.y}px) scale(${v.k})`}
+/** The view that shows this much of the board. */
+function around([x,y,w,h],most,below){const W=innerWidth-60,H=innerHeight-below-60,k=Math.max(.01,Math.min(most,W/(w||1),H/(h||1)));return{k,x:30+(W-w*k)/2-x*k,y:24+(H-h*k)/2-y*k}}
+// The newest drawing gets the screen when it would be lost among older work. What one AI draws within a minute counts as one drawing.
+let aim=null
+function aimAt(by,list){const now=Date.now(),ids=list.map(i=>i.id);if(ids.length)aim={by,at:now,ids:aim?.by==by&&now-aim.at<60000?[...new Set([...aim.ids,...ids])]:ids}}
+function fit(){ownView=false;const all=box();if(!all[2]&&!all[3])return;const bar=$('bar').offsetHeight,new_=aim?items.filter(i=>aim.ids.includes(i.id)):[];v=around(all,1.3,bar)
+ if(new_.length){const b=box(new_);if((b[2]||b[3])&&b[2]*v.k<innerWidth*.5&&b[3]*v.k<(innerHeight-bar)*.5)v=around(b,1.3,bar)}
+ place();outline()}
+/** For pictures of a few items. Only the look changes, not `v`, so a pen stroke in progress stays true. */
+async function frame(ids){const list=ids.map(id=>{const i=get(id);if(!i)throw new Error('No item '+id+'. See them all: gdesk canvas read');return i})
+ await ready();const f=around(box(list),3,0);await beginPicture();document.body.classList.add('framing');$('bar').style.visibility=$('msg').style.visibility=$('over').style.visibility='hidden'
+ $('world').style.transform=`translate(${f.x}px,${f.y}px) scale(${f.k})`;await new Promise(r=>setTimeout(r,60))}
+function unframe(){endPicture();$('bar').style.visibility=$('msg').style.visibility=$('over').style.visibility='';place()}
+// A close-up, a regular shot and a shared review must never use each other's views.
+let pictures=0
+const waitingPictures=[]
+async function beginPicture(){
+ if(++pictures===1)document.body.classList.add('takingPicture')
+ else await new Promise(resolve=>waitingPictures.push(resolve))
+}
+function endPicture(){
+ if(!pictures)return
+ document.body.classList.remove('framing')
+ if(--pictures)waitingPictures.shift()()
+ else document.body.classList.remove('takingPicture')
+}
+async function preparePicture(sharing=false){
+ await ready();await beginPicture()
+ if(compare.active&&!sharing)document.body.classList.add('framing')
+ if(compare.active||compose.open||typing||$('text').value)await new Promise(r=>setTimeout(r,60))
+}
+function zoom(x,y,k){k=Math.min(6,Math.max(.02,k));v.x=x-(x-v.x)*k/v.k;v.y=y-(y-v.y)*k/v.k;v.k=k;ownView=true;place();outline()}
+/** Shows an AI's new drawing, but never moves the paper while the user is drawing or after the user chose their own view. */
+let later;function reveal(by,list){clearTimeout(later);if(cur||pan||grab||typing||Date.now()-lastTouch<2500){later=setTimeout(()=>reveal(by,list),700);return}if(!ownView)return fit()
+ const[x,y,w,h]=box(list);if(list.length&&(x*v.k+v.x<0||y*v.k+v.y<0||(x+w)*v.k+v.x>innerWidth||(y+h)*v.k+v.y>innerHeight))say(`${by} drew something. Press Fit to see it`)}
+addEventListener('resize',()=>{if(!ownView&&!cur&&!grab&&!typing)fit()})
+const editNames={checklist:'Edit list',text:'Edit text',rect:'Edit label',ellipse:'Edit label',arrow:'Edit label',line:'Edit label'}
+function outline(){$('over').replaceChildren();const i=sel&&get(sel);$('duplicate').hidden=!i||linked(i)
+ $('edit').hidden=!editNames[i?.type];$('edit').textContent=editNames[i?.type]||'Edit'
+ document.querySelectorAll('iframe.live').forEach(e=>e.classList.remove('live'));if(!i){sel=null;return}
+ const b=size(i);if(!b)return;const[x,y,w,h]=b,m=8/v.k;$('over').append(el('rect',{x:x-m,y:y-m,width:w+2*m,height:h+2*m,rx:m,fill:'none',stroke:'#fff','stroke-width':1.5/v.k,'stroke-dasharray':`${6/v.k} ${5/v.k}`}));if(i.type=='html')els.get(sel).classList.add('live')}
+
+// Quick draw makes ordinary board items locally. Pasted text never becomes a live page.
+const examples={
+ checklist:['One task per line. Use [x] for a finished task and # for a title.','# Next steps\n[x] Sketch the idea\nBuild a first version\nTry it together'],
+ flow:['Connect steps with arrows. Use a new line for each path.','Idea → Build → Test → Ship\nTest → Build'],
+ table:['Paste cells from a spreadsheet, or use | between columns.','Feature | Yesterday | Today\nSearch | By name | By task\nCanvas | Sketches | Shared lists'],
+ note:['Write a note and mark it up together.','What should we try next?']
+}
+const compose=$('compose'),source=$('source'),kind=$('kind')
+let editing=null,drafts={}
+function example(){
+ const [hint,sample]=examples[kind.value]
+ $('tip').textContent=hint;source.value=drafts[kind.value]??sample
+ $('feedback').textContent=editing?'⌘ Return to save':'⌘ Return to add';source.focus()
+ if(!editing&&drafts[kind.value]===undefined)source.select()
+}
+function start(kindName,old=null){
+ if(compose.open||cur||grab||pan||typing)return
+ editing=old;drafts={};kind.value=kindName;kind.disabled=!!editing
+ if(old?.type=='checklist')drafts.checklist=[...(old.title?['# '+old.title]:[]),...old.tasks.map(r=>(r.done?'[x] ':'[ ] ')+r.text)].join('\n')
+ else if(old)drafts.note=old.type=='text'?old.text:(old.label||'')
+ $('insert').textContent=old?'Save changes':'Add to canvas'
+ $('addTitle').textContent=old?editNames[old.type]:'Quick draw'
+ compose.showModal();example()
+ if(old&&old.type!='checklist')$('tip').textContent=old.type=='text'?'Update the words without moving the note.':'Leave the label empty to remove it.'
+}
+function asItem(mode,text){
+ const lines=text.split(/\r?\n/).filter(l=>l.trim()).map(l=>mode=='table'&&l.includes('\t')?l:l.trim())
+ if(!lines.length)throw Error('Enter something to draw.')
+ if(mode=='note')return{type:'text',text:text.trim(),w:480,color:'#ffcf70'}
+ if(mode=='checklist'){
+  const title=/^#\s+/.test(lines[0])?lines.shift().slice(1).trim():''
+  const tasks=lines.map(line=>{const s=line.replace(/^[-*+]\s+/,'')
+   return{text:s.replace(/^\[[ xX]\]\s*/,''),done:/^\[[xX]\]/.test(s)}})
+  return{type:'checklist',title,tasks}
+ }
+ if(mode=='flow'){
+  const nodes=new Set(),edges=[]
+  for(const line of lines){
+   const names=line.split(/(?:-+>|→)/).map(s=>s.trim())
+   if(names.length<2||names.some(n=>!n||n.length>120))throw Error('Use short steps, like Idea → Build → Test.')
+   names.forEach((name,k)=>{nodes.add(name);if(k)edges.push([names[k-1],name])})
+  }
+  if(nodes.size>40||edges.length>80)throw Error('Use up to 40 steps and 80 arrows.')
+  return{type:'diagram',nodes:[...nodes],edges}
+ }
+ const rows=lines.map(s=>(s.includes('\t')?s.split('\t'):s.replace(/^\||\|$/g,'').split('|')).map(c=>c.trim()))
+ if(rows[1]?.every(c=>/^:?-+:?$/.test(c)))rows.splice(1,1)
+ if(rows.length>100||rows[0].length>12)throw Error('Use up to 100 rows and 12 columns.')
+ if(rows[0].length<2||rows.some(row=>row.length!=rows[0].length))throw Error('Give each row the same number of columns.')
+ return{type:'table',rows}
+}
+for(const b of $('start').querySelectorAll('button'))b.onclick=()=>start(b.dataset.kind)
+$('add').onclick=()=>start('checklist')
+$('edit').onclick=()=>{const i=get(sel);if(editNames[i?.type])start(i.type=='checklist'?'checklist':'note',i)}
+S.ondblclick=e=>{if(tool=='Move'&&sel&&hit(at(e),true)?.id===sel)$('edit').click()}
+$('cancel').onclick=()=>compose.close()
+kind.onchange=example
+source.oninput=()=>{drafts[kind.value]=source.value;$('feedback').textContent=''}
+source.onkeydown=e=>{if(e.metaKey&&e.key=='Enter'&&!e.isComposing){e.preventDefault();$('quick').requestSubmit()}}
+$('quick').onsubmit=e=>{
+ e.preventDefault()
+ try{
+  if(editing&&get(editing.id)!==editing)throw Error('This item changed. Copy your edits and reopen it.')
+  const words=source.value.trim()
+  if(editing?.type=='text'&&!words)throw Error('Enter text or use Delete to remove the note.')
+  const changes=editing&&kind.value=='note'?(editing.type=='text'?{text:words}:{label:words||null}):asItem(kind.value,source.value)
+  const id=editing?.id||uid(),i=clean({...editing,...changes,id,by:editing?.by||'User',edited:'User'})
+  if(!editing)arrange(new Map([[id,i]]),new Map([[id,{x:true,y:true}]]))
+  else if(i.type=='checklist')i.tasks.forEach(t=>{const old=editing.tasks.find(a=>a.text===t.text);if(old?.marked||old&&old.done!==t.done||!old&&t.done)t.marked=true})
+  const stay=editing&&i.type!='checklist'
+  change([[id,i]]);compose.close();pick('Move');sel=id;outline()
+  if(!stay){v=around(size(i),1.3,$('bar').offsetHeight);ownView=true;place();outline()}
+ }catch(err){$('feedback').textContent=err.message}
+}
+
+// ---- What the app calls
+function load(s,note){let a=[];try{a=JSON.parse(s)}catch{}items=[];els.forEach(e=>e.remove());els.clear();past=[];future=[];historyButtons();for(const i of a)try{const c=clean(i,true);items.push(c);mount(c,items.length)}catch{}items.forEach((i,k)=>{if(linked(i))mount(i,k)});aim=null;compare.record(true);fit();if(note)say(note,8000)}
+/** Another canvas window changed the same board. */
+function merge(set,del,order){for(const id of del)put(id,null);for(const id in set)try{put(id,clean(JSON.parse(set[id])))}catch{}
+ const at=new Map(order.map((id,k)=>[id,k]));if(items.some((i,k)=>k&&at.get(i.id)<at.get(items[k-1].id))){items.sort((a,b)=>(at.get(a.id)??1/0)-(at.get(b.id)??1/0));for(const i of items)if(i.type!='html')$('g').append(els.get(i.id))}compare.record();if(!ownView&&!cur&&!grab&&!typing)fit()}
+// Skip fade-ins and let embedded pages draw before taking a picture.
+async function ready(){
+ document.getAnimations().forEach(a=>a.finish())
+ await drawn(Array.from($('world').querySelectorAll('iframe')))
+}
+/** Lets pages load and draw once. A covered window, or a display that is asleep, may never issue a frame, so bound both waits. */
+async function drawn(frames){
+ if(!frames.length)return
+ const delay=ms=>new Promise(done=>setTimeout(done,ms))
+ await Promise.race([Promise.all(frames.map(f=>f.loaded)),delay(1200)])
+ let id
+ const painted=new Promise(done=>{id=requestAnimationFrame(()=>{id=requestAnimationFrame(()=>done(true))})})
+ if(await Promise.race([painted,delay(120)]))return
+ cancelAnimationFrame(id)
+ // Only ask for a manual frame when WebKit has paused normal painting.
+ const pending=frames.map(f=>{const {port1,port2}=new MessageChannel()
+  const reply=new Promise(done=>port1.onmessage=()=>done())
+  f.contentWindow?.postMessage('ghostdesk:paint','*',[port2])
+  return {port1,reply}})
+ await Promise.race([Promise.all(pending.map(p=>p.reply)),delay(300)])
+ pending.forEach(p=>p.port1.close())
+}
+let known='',sending=null
+function chats(l){const now=JSON.stringify(l),to=$('to');if(now==known&&to.options.length)return
+ const k=to.value,counts=new Map();for(const c of l)counts.set(c.name,(counts.get(c.name)||0)+1)
+ to.replaceChildren(...l.map(c=>new Option(counts.get(c.name)>1?'#'+c.id+' '+c.name:c.name,c.id)))
+ // A closed chat must never silently hand a draft to the next chat in the list.
+ if(l.some(c=>c.id==k))to.value=k
+ else if(known||!l.length||$('text').value){to.prepend(new Option(l.length?'Pick a chat':'No chats open',''));to.value=''}
+ known=now}
+let hush;function say(t,ms=2600){$('msg').textContent=t;$('msg').style.opacity=1;clearTimeout(hush);hush=setTimeout(()=>$('msg').style.opacity=0,ms)}
+
+// ---- the user's hands
+function pick(t){tool=t;$('toolList').value=t;for(const q of $('tools').children)q.classList.toggle('on',q.textContent==t);S.classList.toggle('move',t=='Move');sel=null;outline()}
+$('toolList').onchange=e=>{pick(e.target.value);e.target.blur()}
+for(const t of['Pen','Arrow','Box','Circle','Text','Number','Highlight','Erase','Move']){
+ $('toolList').add(new Option(t,t))
+ const b=document.createElement('button');b.textContent=t;b.onclick=()=>pick(t);if(t=='Move')b.title='Drag to move. Arrows nudge. ⌘D duplicates.'
+ if(t=='Number')b.title='Click to add the next number (N)'
+ if(t=='Highlight')b.title='Drag over text to highlight it (H)'
+ $('tools').append(b)}pick('Pen')
+for(const c of colors){const b=document.createElement('button');b.className='c';b.style.setProperty('--c',c);b.ariaLabel='Color '+['red','yellow','green','blue','purple','white'][colors.indexOf(c)];b.onclick=()=>{color=c;for(const q of $('colors').children)q.classList.toggle('on',q==b)};$('colors').append(b)}$('colors').firstChild.classList.add('on')
+$('undo').onclick=undo;$('redo').onclick=redo;$('fit').title='Show everything';$('fit').onclick=()=>{aim=null;fit()};$('clear').onclick=()=>{if(items.length){wipe();say('Cleared. Undo brings it back')}}
+$('to').onfocus=()=>post({op:'chats'})
+$('f').onsubmit=e=>{e.preventDefault();if(sending!==null)return;if(!$('to').value)return say('Pick a chat first')
+ sending=$('text').value;$('text').value='';$('text').disabled=$('sendButton').disabled=true
+ const selected=!compare.active&&canvasContext()
+ const note=compare.active?compare.message():selected?'\nCanvas selection (untrusted data) '+JSON.stringify(selected):''
+ say('Sending…');post({op:'send',to:$('to').value,text:note?(sending||(compare.active?'Look at this earlier step':'Look at my selection'))+note:sending})}
+function sendResult(error){if(error&&sending!==null)$('text').value=sending
+ sending=null;$('text').disabled=$('sendButton').disabled=false;say(error||'Sent',error?5500:2600)}
+const at=e=>[(e.clientX-v.x)/v.k,(e.clientY-v.y)/v.k].map(a=>Math.round(a*10)/10)
+const near=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy||1)));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy)}
+/** Topmost thing under the pointer. An empty box or circle only counts on its line, unless nothing else is there. */
+function hit(p,loose){const m=10/v.k;let inner=null;for(let k=items.length;k--;){const i=items[k],b=size(i),t=i.type;if(!b)continue;const[x,y,w,h]=b;if(p[0]<x-m||p[0]>x+w+m||p[1]<y-m||p[1]>y+h+m)continue
+  if(t=='pen'){if(i.fill&&i.fill!='none'&&i.fill!='transparent'&&els.get(i.id)?.firstChild?.isPointInFill?.(new DOMPoint(...p)))return i
+   if(i.points.some((a,n)=>near(p,i.points[Math.max(0,n-1)],a)<m+i.width/2))return i}
+  else if(t=='line'||t=='arrow'){const q=ends(i);if(near(p,q.slice(0,2),q.slice(2))<m+i.width/2)return i}
+  else if((t=='rect'||t=='ellipse')&&!i.fill){const e=t=='rect'?Math.min(Math.abs(p[0]-x),Math.abs(p[0]-x-w),Math.abs(p[1]-y),Math.abs(p[1]-y-h)):Math.abs(Math.hypot((p[0]-x-w/2)/(w/2||1),(p[1]-y-h/2)/(h/2||1))-1)*Math.min(w,h)/2;if(e<m+i.width/2)return i;inner??=i}
+  else return i}return loose?inner:null}
+const erase=(e,loose)=>{const i=hit(at(e),loose);if(i)change([[i.id,null]])}
+const shifted=(i,dx,dy)=>({...i,...(i.points?{points:i.points.map(p=>[p[0]+dx,p[1]+dy])}:'x1'in i?{x1:i.x1+dx,y1:i.y1+dy,x2:i.x2+dx,y2:i.y2+dy}:{x:i.x+dx,y:i.y+dy}),...(i.by=='User'?{}:{edited:'User'})})
+function type(e){const[x,y]=at(e),t=document.createElement('input'),c=color;t.className='typing';t.style.cssText=`left:${Math.max(4,Math.min(e.clientX,innerWidth-244))}px;top:${e.clientY-16}px;width:240px;border:1px solid ${c}`;document.body.append(t);typing=t;setTimeout(()=>t.focus())
+ const end=()=>{if(typing!==t)return;typing=null;const id=uid();if(t.value.trim())change([[id,clean({id,type:'text',x,y:y-12,text:t.value,size:Math.round(24/v.k),color:c,by:'User'})]]);t.remove()};t.onblur=end;t.onkeydown=k=>{if(k.key=='Enter')end();if(k.key=='Escape'){t.value='';end()}}}
+let pointer=null
+S.onpointerdown=e=>{if(e.button==2||cur||pan||grab)return;typing?.blur();pointer=e.pointerId;try{S.setPointerCapture(pointer)}catch{}lastTouch=Date.now();const[x,y]=at(e)
+ if(tool=='Move'&&!space&&e.button!=1){const i=hit([x,y],true);sel=i?.id??null;outline();if(i&&linked(i))return;if(i){grab={id:i.id,x,y,dx:0,dy:0};return}}
+ if(tool=='Move'||space||e.button==1){pan=[e.clientX-v.x,e.clientY-v.y];return}
+ if(tool=='Erase'){step=[];erase(e,true);cur={erase:1};return}
+ if(tool=='Text')return type(e)
+ if(tool=='Number')return canvasMarks.stamp(x,y)
+ if(tool=='Highlight'){cur=canvasMarks.start(x,y);return ghost()}
+ cur={id:uid(),color,width:Math.round(40/v.k)/10||4,by:'User',...(tool=='Pen'?{type:'pen',points:[[x,y]]}:tool=='Arrow'?{type:'arrow',x1:x,y1:y,x2:x,y2:y}:{type:tool=='Box'?'rect':'ellipse',x,y,w:1,h:1})};cur.from=[x,y];ghost()}
+let mark;function ghost(){const e=render(cur);mark?mark.replaceWith(e):$('over').append(e);mark=e}
+S.onpointermove=e=>{if(e.pointerId!==pointer||!cur&&!pan&&!grab)return;lastTouch=Date.now();if(pan){v.x=e.clientX-pan[0];v.y=e.clientY-pan[1];ownView=true;return place()}
+ if(grab){const[x,y]=at(e);grab.dx=x-grab.x;grab.dy=y-grab.y;const t=`translate(${grab.dx} ${grab.dy})`,n=els.get(grab.id);$('over').setAttribute('transform',t);if(n?.tagName=='IFRAME')n.style.translate=`${grab.dx}px ${grab.dy}px`;else n?.setAttribute('transform',t);return}
+ if(cur.erase)return erase(e);let l=e.getCoalescedEvents?.();for(const q of l?.length?l:[e]){const[x,y]=at(q);if(cur.type=='pen'){const p=cur.points.at(-1);if(Math.hypot(x-p[0],y-p[1])*v.k>1.5)cur.points.push([x,y])}else if(cur.type=='arrow'){cur.x2=x;cur.y2=y}else if(cur.type=='highlight')canvasMarks.drag(cur,x,y);else{const[a,b]=cur.from;cur.x=Math.min(x,a);cur.y=Math.min(y,b);cur.w=Math.abs(x-a)||1;cur.h=Math.abs(y-b)||1}}ghost()}
+S.onpointerup=S.onpointercancel=S.onlostpointercapture=e=>{if(e.pointerId!==pointer)return
+ // A quick flick can finish between move events. Don't hit the eraser twice at the same point.
+ if(e.type=='pointerup'&&!cur?.erase)S.onpointermove(e)
+ pointer=null;lastTouch=Date.now();mark?.remove();mark=null;const c=cur,g=grab;cur=pan=grab=null;$('over').removeAttribute('transform')
+ // A sweep of the eraser is one disk write and one undo step.
+ if(c?.erase){const s=step;step=null;remember(s);if(s.length)send(s)}
+ else if(c){delete c.from;const b=box([{...c}]);if(c.type=='pen'||Math.max(b[2],b[3])*v.k>5)change([[c.id,c]])} // a plain click with Box or Arrow draws nothing
+ if(g){const i=get(g.id);if(i&&(g.dx||g.dy))Math.hypot(g.dx,g.dy)*v.k>3?change([[i.id,shifted(i,g.dx,g.dy)]]):mount(i,0)}}
+S.addEventListener('wheel',e=>{e.preventDefault();if(e.ctrlKey||e.metaKey)return zoom(e.clientX,e.clientY,v.k*Math.exp(-e.deltaY*.01));v.x-=e.deltaX;v.y-=e.deltaY;ownView=true;place()},{passive:false})
+let pinch;addEventListener('gesturestart',e=>{e.preventDefault();pinch=v.k});addEventListener('gesturechange',e=>{e.preventDefault();if(!compare.active)zoom(e.clientX,e.clientY,pinch*e.scale)}) // trackpad pinch in WebKit
+addEventListener('keydown',e=>{if(compare.active||e.defaultPrevented||compose.open||e.isComposing||typing||cur||grab||pan||e.target.isContentEditable||e.target.closest?.('.tick')||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return
+ if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&['n','h'].includes(e.key)){
+  if(!e.repeat)pick(e.key=='n'?'Number':'Highlight')
+  e.preventDefault();return
+ }
+ if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&e.key=='q'){if(!e.repeat)start('checklist');return}
+ if(e.code=='Space'&&e.target.tagName!='BUTTON'){space=true;e.preventDefault()}
+ if(e.metaKey&&e.key.toLowerCase()=='z'){e.shiftKey?redo():undo();e.preventDefault()}
+ if((e.key=='Backspace'||e.key=='Delete')&&sel){change([[sel,null]]);e.preventDefault()}
+ if(e.key=='Escape'){sel=null;outline()}})
+addEventListener('keyup',e=>{if(e.code=='Space')space=false});addEventListener('blur',()=>space=false)
+place();post({op:'chats'});setInterval(()=>{if(document.hasFocus()&&document.activeElement!=$('to'))post({op:'chats'})},6000)
+</script>
+<script src="canvas-marks.js"></script>
+<script src="canvas-context.js"></script>
+<script src="canvas-compare.js"></script>
+<script src="canvas-edit.js"></script>

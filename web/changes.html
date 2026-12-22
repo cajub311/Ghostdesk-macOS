@@ -1,0 +1,267 @@
+<!doctype html><html lang=en><meta charset=utf-8><title>Changes</title><style>
+body{margin:0;background:#101318;color:#d5dce2;font:14px/1.55 "JetBrainsMono Nerd Font",Menlo,monospace}
+header{position:sticky;top:0;z-index:1;background:#101318;padding:10px 18px;font:14px -apple-system;border-bottom:1px solid #303842;overflow-wrap:anywhere;max-height:55vh;overflow:auto}
+details{border-bottom:1px solid #20262e}summary{padding:9px 18px;cursor:pointer;font-weight:600;overflow-wrap:anywhere}summary i{font-style:normal;font-weight:400;color:#8b97a3}pre{margin:0;padding:4px 0 14px;overflow-x:auto;tab-size:4}pre span{display:block;padding:0 18px;min-width:max-content}.a{background:#12351f;color:#a9ecbf}.d{background:#431a20;color:#ffb9c0}.h{color:#7fb7ef;padding-top:8px!important}.p{color:#7ee29d}.m{color:#ff8b96}
+button{font:inherit;cursor:pointer;color:#b5daff;background:#202c39;border:1px solid #384a60;border-radius:6px;padding:5px 10px}
+button:disabled{opacity:.5;cursor:default}
+#destination{max-width:220px;font:inherit;color-scheme:dark}
+button:hover,button[aria-expanded=true]{background:#33475e}
+:focus-visible{outline:2px solid #82c0ff;outline-offset:1px}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#top,#where,.entry>div{flex:1 1 12em;min-width:0}
+#hint,#message,.subtle{color:#a4b4c5;font-size:13px}
+#message:empty,header:has(#editor:not([hidden]),#review:not([hidden])) #hint{display:none}
+#hint,#message,#editor,#review,#manual{margin-top:7px}
+textarea{width:100%;box-sizing:border-box;resize:vertical;background:#171d26;color:#e1e7ee;font:15px/1.4 -apple-system;border:1px solid #485a72;border-radius:6px;padding:8px;margin-top:6px}
+code{display:block;overflow:hidden;white-space:pre;text-overflow:ellipsis;font:13px Menlo,monospace;margin-top:4px;color:#b4c5d8}
+.entry{padding:9px 0;border-top:1px solid #303842}
+.entry .body{white-space:pre-wrap;line-height:1.4;margin-top:4px}
+.remove{color:#ffb9c0;background:transparent;border-color:transparent}
+pre button{color:#95c9fd;background:none;border:0;padding:8px 18px}
+pre .line{padding-left:0}
+.line:hover{cursor:pointer;box-shadow:inset 3px 0 #8bc3fb}
+.line button{width:8ch;padding:0 1ch 0 0;border-radius:0;text-align:right;color:inherit;opacity:.8;user-select:none;-webkit-user-select:none}
+.line button::after{content:attr(data-line)}
+.line button:focus-visible{outline-offset:-2px}
+.line.marked button,.line:hover button,.line button:focus-visible{background:#283950;color:#b9dcff;opacity:1}
+.line.marked button::before{content:'● ';color:#ffd18e}
+pre .context{padding-left:8ch}
+</style>
+<header>
+ <div class=bar>
+  <div id=top role=status>Looking for changes…</div>
+  <button id=toggle aria-expanded=false aria-controls=review hidden>Notes</button>
+  <button id=copy hidden>Copy notes</button>
+ </div>
+ <div id=hint hidden>Click an added or removed line to leave a note.</div>
+ <div id=editor hidden>
+  <div class=bar><label for=draft id=where></label><button id=done>Done</button></div>
+  <code id=source></code>
+  <textarea id=draft rows=2 placeholder="Write a note for your chat…"></textarea>
+  <div class=subtle>Notes stay in this pane until you close it. ⌘↩ to finish.</div>
+ </div>
+ <div id=review hidden></div>
+ <div id=delivery hidden><div class=bar>
+  <select id=destination aria-label="Chat to send review notes to"></select>
+  <button id=send disabled>Send notes</button>
+ </div></div>
+ <div id=message role=status></div>
+ <textarea id=manual readonly rows=3 aria-label="Notes to copy" hidden></textarea>
+</header>
+<main id=m></main><script>
+const M=document.getElementById('m'),post=m=>window.webkit?.messageHandlers?.desk?.postMessage(m),rows=new Map()
+const el=(t,c,s)=>{const e=document.createElement(t);if(c)e.className=c;if(s!=null)e.textContent=s;return e}
+// Each project gets its own in-memory notes. The editor lives outside the live diff.
+const $=id=>document.getElementById(id),projects=new Map()
+let project,notes=new Map(),editing,returnFocus,copyAttempt=0
+const locationText=n=>n.name+' · '+n.side+' line '+n.number
+function resetCopy(){
+ copyAttempt++
+ $('message').textContent=''
+ $('manual').hidden=true
+ $('manual').value=''
+}
+function updateNotes(){
+ resetCopy()
+ $('toggle').textContent='Notes ('+notes.size+')'
+ $('copy').hidden=$('toggle').hidden=!notes.size
+ if(!notes.size)closeReview()
+}
+function closeReview(){
+ $('delivery').hidden=true
+ $('review').hidden=true
+ $('review').replaceChildren()
+ $('toggle').setAttribute('aria-expanded','false')
+}
+function finish(){
+ editing=null
+ $('editor').hidden=true
+ $('draft').value=''
+ returnFocus?.focus({preventScroll:true})
+ returnFocus=null
+}
+function edit(note,anchor){
+ resetCopy()
+ closeReview()
+ editing=notes.get(note.key)??note
+ returnFocus=anchor
+ $('where').textContent=locationText(editing)
+ $('source').textContent=editing.source
+ $('draft').value=editing.text
+ $('editor').hidden=false
+ $('draft').focus()
+}
+$('draft').oninput=()=>{
+ if(!editing)return
+ const count=notes.size
+ editing.text=$('draft').value
+ if(editing.text.trim())notes.set(editing.key,editing)
+ else notes.delete(editing.key)
+ if(count===notes.size)resetCopy()
+ else{markLines();updateNotes()}
+}
+$('done').onclick=finish
+$('draft').onkeydown=e=>{
+ if(!e.isComposing&&(e.key==='Escape'||(e.metaKey&&e.key==='Enter'))){e.preventDefault();finish()}
+}
+function markLines(){
+ for(const line of M.querySelectorAll('.line'))line.classList.toggle('marked',notes.has(line.noteKey))
+}
+function review(){
+ finish()
+ resetCopy()
+ $('review').replaceChildren()
+ $('review').hidden=false
+ $('delivery').hidden=false
+ chats([])
+ post({op:'chats'})
+ $('toggle').setAttribute('aria-expanded','true')
+ for(const n of notes.values()){
+  const entry=el('div','entry bar'),label=el('div'),open=el('button','','Edit'),remove=el('button','remove','Remove')
+  label.append(el('strong','',locationText(n)),el('code','',n.source),el('div','body',n.text))
+  open.onclick=()=>edit(n,$('toggle'))
+  remove.onclick=()=>{
+   notes.delete(n.key)
+   markLines()
+   updateNotes()
+   if(notes.size)review()
+  }
+  entry.append(label,open,remove)
+  $('review').append(entry)
+ }
+}
+$('toggle').onclick=()=>$('review').hidden?review():closeReview()
+let sending=null
+function chats(list){
+ const to=$('destination'), previous=to.value
+ to.replaceChildren(new Option(list.length?'Choose a chat':'No chats available',''),
+   ...list.map(c=>new Option(c.name+' · #'+c.id,c.id)))
+ if(list.some(c=>c.id===previous))to.value=previous
+ to.onchange()
+}
+$('destination').onchange=()=>{$('send').disabled=sending!==null||!$('destination').value}
+function sendNotes(deliver=post){
+ const to=$('destination').value
+ if(!to||sending!==null||!notes.size)return
+ sending=project
+ $('send').disabled=true
+ $('message').textContent='Sending…'
+ deliver({op:'review',to,text:summaryText()})
+}
+function sendResult(error){
+ if(sending===project)$('message').textContent=error||'Notes sent.'
+ sending=null
+ $('destination').value=''
+ $('destination').onchange()
+}
+$('send').onclick=()=>sendNotes()
+// Copy only the references and notes. Keep source excerpts inside the pane.
+function summaryText(){
+ const groups=new Map()
+ for(const n of notes.values()){
+  if(!groups.has(n.name))groups.set(n.name,[])
+  groups.get(n.name).push(n)
+ }
+ const parts=['Review notes for '+project+' (line numbers at review time)']
+ for(const [name,items] of groups){
+  parts.push('',JSON.stringify(name))
+  for(const n of items.sort((a,b)=>a.number-b.number))
+   parts.push('- '+n.side+' line '+n.number+' — '+n.text.trim().replaceAll('\n','\n  '))
+ }
+ return parts.join('\n')
+}
+async function copyNotes(write=text=>navigator.clipboard.writeText(text)){
+ resetCopy()
+ const attempt=copyAttempt,text=summaryText()
+ try{
+  await write(text)
+  if(attempt===copyAttempt)$('message').textContent='Copied. Paste into your chat.'
+ }catch{
+  if(attempt!==copyAttempt)return
+  $('message').textContent='Press ⌘C to copy the selected notes.'
+  $('manual').value=text
+  $('manual').hidden=false
+  $('manual').focus()
+  $('manual').select()
+ }
+}
+$('copy').onclick=()=>copyNotes()
+function selectProject(dir){
+ if(project===dir)return
+ finish()
+ closeReview()
+ if(!notes.size)projects.delete(project)
+ project=dir
+ rows.clear()
+ M.replaceChildren()
+ if(!projects.has(dir))projects.set(dir,new Map())
+ notes=projects.get(dir)
+ updateNotes()
+}
+function changed(name,side,number,l){
+ const line=el('span','line '+(side==='Removed'?'d':'a')),button=el('button')
+ const source=l.slice(0,2000),key=JSON.stringify([name,side,number,l])
+ const note={key,name,side,number,source,text:''}
+ line.noteKey=key
+ line.classList.toggle('marked',notes.has(key))
+ button.dataset.line=number
+ button.title='Add or edit a note · '+locationText(note)
+ button.setAttribute('aria-label',button.title)
+ line.append(button,source)
+ line.onclick=e=>{
+  if(e.target===button||getSelection().isCollapsed)edit(note,button)
+ }
+ return line
+}
+// Carry both counters into the next page. Context lines count on both sides.
+function fill(pre,ls,name,from=0,oldLine=0,newLine=0){
+ const f=document.createDocumentFragment()
+ for(const l of ls.slice(from,from+800)){
+  const h=l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/)
+  if(h){oldLine=Number(h[1]);newLine=Number(h[2]);f.append(el('span','h',l.slice(0,2000)))}
+  else if(l[0]==='+'&&newLine)f.append(changed(name,'Added',newLine++,l))
+  else if(l[0]==='-'&&oldLine)f.append(changed(name,'Removed',oldLine++,l))
+  else{
+   if(l[0]===' '){oldLine++;newLine++}
+   f.append(el('span',l[0]===' '?'context':'',l.slice(0,2000)||' '))
+  }
+ }
+ pre.append(f)
+ if(ls.length>from+800){
+  const b=el('button','more',`Show more (${ls.length-from-800} lines left)`)
+  b.onclick=()=>{b.remove();fill(pre,ls,name,from+800,oldLine,newLine)}
+  pre.append(b)
+ }
+}
+/** One file. An unchanged file keeps its row, so what is open and scrolled stays that way. */
+function row(name,text,open,title,onopen){const old=rows.get(name);if(old&&old.text===text)return old.d
+ const d=el('details'),s=el('summary'),pre=el('pre');s.append(...title);d.append(s,pre);let done=false
+ const go=()=>{if(d.open&&!done){done=true;onopen(pre)}};d.ontoggle=go;d.open=old?old.d.open:open;go();rows.set(name,{text,d,pre});return d}
+const path=s=>{s=s.replace(/\t$/,'');if(s[0]=='"')try{s=JSON.parse(s)}catch{}return s}
+function show(diff,fresh,dir,problem,cut,big=[]){
+ selectProject(dir)
+ $('hint').hidden=!!problem||(!diff&&!fresh.length)
+ const top=document.getElementById('top');if(problem){M.replaceChildren();rows.clear();top.textContent=problem;return}
+ const files=diff.split(/^(?=diff --git )/m).filter(Boolean),list=[],seen=new Set();let shown=0
+ for(const f of files){const ls=f.replace(/\n$/,'').split('\n'),i=ls.findIndex(l=>l.startsWith('@@')),info=(i<0?ls:ls.slice(0,i)),g=k=>{const l=info.find(l=>l.startsWith(k));return l&&path(l.slice(k.length))}
+  const side=(k,p)=>{const n=g(k);return n&&n!='/dev/null'?n.slice(p.length):null},to=g('rename to ')??side('+++ ','b/')??side('--- ','a/')??path((info[0].match(/ ("?b\/.*)$/)||[,'b/file'])[1]).slice(2),from=g('rename from '),body=i<0?[]:ls.slice(i)
+  let a=0,r=0;for(const l of body){if(l[0]=='+')a++;else if(l[0]=='-')r++}
+  const what=from?'  was '+from:info.some(l=>l.startsWith('new file'))?'  new':info.some(l=>l.startsWith('deleted'))?'  deleted':'',bin=info.some(l=>/^(Binary|GIT binary)/.test(l))
+  const mode=g('old mode ')&&!body.length?`Permissions changed from ${g('old mode ')} to ${g('new mode ')}`:null
+  const title=[to,el('i','',what+'  '),...(bin?[el('i','','not text')]:[el('span','p','+'+a),' ',el('span','m','-'+r)])]
+  shown+=body.length;seen.add(to);list.push(row(to,f,shown<3000,title,pre=>fill(pre,body.length?body:[bin?'Not a text file, so there is nothing to read here.':mode??(from?'Renamed, nothing else changed.':'Empty file.')],to)))}
+ for(const n of big){seen.add(n);list.push(row(n,'big',false,[n,el('i','','  very big change')],pre=>pre.append(el('span','','Too long to show here.'))))}
+ for(const n of fresh.slice(0,500)){seen.add(n.name);list.push(row(n.name,'new '+n.stamp,false,[n.name,el('i','p','  new file')],pre=>{pre.append(el('span','','Opening…'));post({op:'file',name:n.name})}))}
+ for(const k of rows.keys())if(!seen.has(k))rows.delete(k)
+ list.forEach((d,k)=>{if(M.children[k]!==d)M.insertBefore(d,M.children[k]??null)});while(M.children.length>list.length)M.lastChild.remove()
+ const some=(n,w)=>n?[n+' '+w]:[],c=[...some(files.length+big.length,'changed'),...some(fresh.length,'new')].join(', ');top.textContent=(c?c+' in ':'No changes in ')+dir+(cut?'. Too much to show it all, so this is the first part.':fresh.length>500?'. Showing the first 500 new files.':'')}
+/** The contents of a new file that was opened. */
+function file(name,text,note){
+ const row=rows.get(name)
+ if(!row?.text.startsWith('new '))return // git may already be tracking this file
+ const pre=row.pre
+ pre.replaceChildren()
+ if(text)fill(pre,text.replace(/\n$/,'').split('\n').map(l=>'+'+l),name,0,0,1)
+ if(note||!text)pre.append(el('span','h',note||'Empty file.'))
+}
+</script>

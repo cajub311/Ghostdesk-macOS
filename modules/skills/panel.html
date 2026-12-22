@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Skills</title>
+<style>
+* {box-sizing:border-box}
+:root {color-scheme:dark; --muted:#aab7ca; --line:#313c4c; --ice:#a4d5ff; --mint:#81e1c7}
+body {margin:0; background:#131820; color:#f2f5fb; font:14px/1.45 -apple-system,sans-serif}
+main {max-width:900px; margin:auto; padding:0 clamp(12px,3vw,28px) 28px}
+header {position:sticky; top:0; padding:18px 0 10px; background:#131820; border-bottom:1px solid var(--line)}
+h1,h2,p {margin:0}
+h1 {font-size:21px; letter-spacing:-.5px}
+h2 {font-size:18px; overflow-wrap:anywhere}
+.bar,nav,footer,.row {display:flex; align-items:center; gap:8px}
+.bar {justify-content:space-between; margin-bottom:12px}
+nav,footer {flex-wrap:wrap; margin:12px 0 6px}
+small,[role=status],#note {font-size:12px; color:var(--muted)}
+input,textarea,button {color:inherit; font:inherit; border:1px solid var(--line); border-radius:8px; background:#1c2430}
+input,textarea {width:100%; padding:10px 12px}
+button {padding:6px 11px; cursor:pointer; font-weight:500; font-size:13px}
+button:hover {background:#29384c}
+:focus-visible {outline:2px solid var(--ice); outline-offset:2px}
+[aria-pressed=true] {color:#d7ecff; background:#233f5a; border-color:#396086}
+#hub[aria-pressed=true] {color:var(--mint); background:#183e39; border-color:#306556}
+ul {list-style:none; margin:0; padding:0}
+li {padding:14px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere}
+.row {justify-content:space-between}
+.row button {flex-shrink:0; color:var(--ice)}
+li p,#about {color:#c0cada; margin:3px 0 6px}
+li p {display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden}
+strong {font-size:15px; font-weight:600; margin-right:8px}
+code,pre {white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.6 Menlo,monospace}
+code {color:var(--ice); user-select:all}
+.hub {color:var(--mint)}
+dialog {background:#1a212c; border:1px solid #3a4657; border-radius:16px; color:inherit; width:min(550px,95vw); max-height:92vh; padding:20px}
+dialog::backdrop {background:#080d16b8}
+dialog label {font-weight:600; display:block; margin:16px 0 6px}
+textarea {resize:vertical; background:#111721}
+pre {max-height:31vh; overflow:auto; background:#111721; padding:12px; border-radius:8px}
+#copy {color:#0c2833; background:var(--ice)}
+#request {color:#cce5ff}
+#close {border:none; font-size:18px; padding:2px 8px}
+@media (max-width:450px) {nav {gap:5px} button {padding:6px 8px} .bar small {max-width:56%; text-align:right}}
+</style>
+<main>
+<header>
+  <div class="bar"><h1>Skills</h1><small id="connection"></small></div>
+  <input id="query" type="search" placeholder="Find a guide by name, task or app" aria-label="Search skills and tools" autocomplete="off">
+  <nav aria-label="Sources">
+    <button id="all" aria-pressed="true">All guides</button>
+    <button id="hub" aria-pressed="false">Guide Library</button>
+    <button id="tools" aria-pressed="false">Toolbox</button>
+  </nav>
+  <p role="status" id="count"></p>
+</header>
+<ul></ul>
+</main>
+<dialog aria-labelledby="name">
+  <div class="bar"><h2 id="name"></h2><button id="close" aria-label="Close">×</button></div>
+  <small id="origin"></small>
+  <p id="about"></p>
+  <code id="read"></code>
+  <p id="previewHelp"><small>Open the full guide with </small><code id="show"></code></p>
+  <pre hidden></pre>
+  <label for="task">What should the AI do?</label>
+  <textarea id="task" rows="2" placeholder="Describe the job"></textarea>
+  <label for="request">Request for your chat</label>
+  <textarea id="request" readonly rows="4"></textarea>
+  <footer><button id="copy">Copy request</button><button id="command">Copy command</button></footer>
+  <p role="status" id="note"></p>
+</dialog>
+<script>
+const $ = id => document.getElementById(id)
+const input = $('query'), list = document.querySelector('ul'), dialog = document.querySelector('dialog')
+const body = document.querySelector('pre')
+let guides = [], tools = [], mode = 'all', failure = '', stamp = '', selected
+const fold = s => s.normalize('NFC').toLowerCase()
+const source = r => r.kind ? r.kind : r.sources.map(s => s === 'hub' ? 'Guide Library' : s).join(' · ')
+const command = r => r.kind ? 'gdesk skills tools ' + r.id : 'gdesk skills read ' + r.key
+function draft() {
+  const task = $('task').value.trim()
+  const prefix = selected.prompt || 'Check ' + selected.id + ' with `' + command(selected) + '` and see if it fits this task.'
+  $('request').value = prefix + (task ? ' ' + task : '')
+  $('note').textContent = 'Paste into any AI chat. You choose when to send.'
+}
+function openItem(row, preview) {
+  selected = row
+  $('name').textContent = row.name
+  $('origin').textContent = source(row)
+  $('about').textContent = row.description
+  $('read').textContent = command(row)
+  $('previewHelp').hidden = Boolean(row.kind || preview)
+  $('show').textContent = row.key ? 'gdesk skills show ' + row.key : ''
+  body.hidden = !preview
+  body.textContent = preview ? preview.text + (preview.truncated ? '\n… Use the read command for the whole guide.' : '') : ''
+  $('task').value = ''
+  draft()
+  dialog.showModal()
+  $('task').focus()
+}
+function copy(e, text) {
+  const box = $('request'), original = box.value
+  box.value = text
+  box.focus()
+  box.select()
+  let copied = false
+  try { copied = e.isTrusted && document.execCommand('copy') } catch {}
+  if (copied) box.value = original
+  else box.onblur = () => { box.value = original; box.onblur = null }
+  $('note').textContent = copied ? 'Copied. Paste into your chat with ⌘V.' : 'Selected. Press ⌘C to copy.'
+}
+function render() {
+  const words = fold(input.value).split(/\s+/).filter(Boolean)
+  const rows = mode === 'tools' ? tools : mode === 'hub' ? guides.filter(r => r.sources.includes('hub')) : guides
+  const fragment = document.createDocumentFragment()
+  const matches = []
+  for (const row of rows) {
+    const text = fold([row.name, row.description, row.cache || '', row.id || '', source(row)].join(' '))
+    if (words.every(w => text.includes(w))) matches.push(row)
+  }
+  if (words.length) {
+    const score = r => words.filter(w => fold(r.name).includes(w)).length
+    matches.sort((a,b) => score(b) - score(a))
+  }
+  for (const row of matches) {
+    const item = document.createElement('li')
+    const line = document.createElement('div'), label = document.createElement('div')
+    const title = document.createElement('strong'), tag = document.createElement('small')
+    const button = document.createElement('button'), info = document.createElement('p'), read = document.createElement('code')
+    line.className = 'row'
+    title.textContent = row.name
+    tag.textContent = row.cache || (row.sources?.includes('hub') ? 'Guide Library' : source(row))
+    tag.title = source(row)
+    if (row.sources?.includes('hub')) tag.className = 'hub'
+    label.append(title, tag)
+    button.textContent = 'Use in chat'
+    button.setAttribute('aria-label', 'Use ' + row.name + ' in chat')
+    button.onclick = () => openItem(row)
+    line.append(label, button)
+    info.textContent = row.description
+    read.textContent = command(row)
+    item.append(line, info, read)
+    fragment.append(item)
+  }
+  list.replaceChildren(fragment)
+  const count = matches.length
+  const empty = mode === 'tools' && !tools.length ? 'No local Guide Library tool catalog. Guides are still available.'
+    : mode === 'hub' && !rows.length ? 'No shared guides found in ~/.ghostdesk/skills.'
+    : 'No matches. Try fewer words.'
+  $('count').textContent = failure || (count ? mode === 'tools' ? count + (count === 1 ? ' tool' : ' tools') + ' · Guide Library snapshot ' + (stamp || 'date unknown')
+    : count + (count === 1 ? ' guide' : ' guides') + ' · Choose a guide to prepare a request' : empty)
+}
+window.loadPanel = (data, error) => {
+  const previous = dialog.open ? selected : null
+  const keep = previous && $('task').value
+  if (dialog.open) dialog.close()
+  guides = data?.guides || []
+  tools = data?.tools || []
+  stamp = data?.date || ''
+  failure = error || ''
+  const n = guides.filter(r => r.sources.includes('hub')).length
+  $('connection').textContent = n ? n + (n === 1 ? ' Guide Library guide' : ' Guide Library guides') : 'Local guides'
+  $('connection').className = n ? 'hub' : ''
+  render()
+  const preview = data?.preview
+  const row = preview ? guides.find(r => r.key === preview.key) : keep &&
+    (previous.kind ? tools.find(r => r.id === previous.id) : guides.find(r => r.key === previous.key))
+  if (row) {
+    openItem(row, preview)
+    if (keep && (row.key || row.id) === (previous.key || previous.id)) { $('task').value = keep; draft() }
+  }
+}
+for (const b of document.querySelectorAll('nav button')) b.onclick = () => {
+  mode = b.id
+  for (const item of document.querySelectorAll('nav button')) item.setAttribute('aria-pressed', item === b)
+  input.placeholder = mode === 'tools' ? 'Search Guide Library apps, commands and tools' : 'Find a guide by name, task or app'
+  render()
+}
+input.addEventListener('input', render)
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault()
+    list.querySelector('button')?.click()
+  }
+})
+$('task').oninput = draft
+$('copy').onclick = e => copy(e, $('request').value)
+$('command').onclick = e => copy(e, command(selected))
+$('close').onclick = () => dialog.close()
+</script>
+</html>

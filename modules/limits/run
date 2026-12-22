@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+import json, os, re, shutil, subprocess, sys, time
+
+tool = shutil.which("ghostdesk-limits")
+if not tool:
+    sys.exit("This needs a command called ghostdesk-limits. See modules/limits/README.md")
+
+
+def ask(*how, seconds):
+    return subprocess.run([tool, *how], capture_output=True, text=True, timeout=seconds).stdout
+
+
+try:
+    text = ask(seconds=20)  # checks again when its numbers are old
+except subprocess.TimeoutExpired:
+    text = ask("--saved", seconds=5)
+
+ais, best = [], ""
+for line in text.splitlines():
+    if line.startswith("Most room"):
+        best = line.split(" — ")[0]
+    name, _, rest = line.partition(": ")
+    limits = [m.groups(default="") for m in (re.fullmatch(r"(.+?): (\d+)% USED(?: \((.+)\))?", part.strip()) for part in rest.split("  |  ")) if m]
+    if limits and not line.startswith(" "):
+        limits = sorted(({"what": w, "used": int(n), "when": when} for w, n, when in limits), key=lambda x: -x["used"])
+        ais.append({"name": name, "limits": limits})
+ais.sort(key=lambda a: a["limits"][0]["used"])
+if not ais:
+    sys.exit("ghostdesk-limits gave no numbers. Run it in a chat to see why.")
+
+if "--data" in sys.argv:
+    print(json.dumps({"at": time.strftime("%-I:%M %p"), "best": best, "ais": ais}))
+else:
+    for a in ais:
+        print(a["name"])
+        for x in a["limits"]:
+            print(f"  {x['used']:3}% used  {x['what']}" + (f"  ({x['when']})" if x["when"] else ""))
+    if best:
+        print(best)

@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Check the Ghostdesk connection, AI commands and saved session matches."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+GDESK = Path(__file__).resolve().parents[2] / "gdesk"
+TOOLS = {"Claude": "claude", "Codex": "codex", "Grok": "grok", "Antigravity": "agy",
+         "Cursor": "cursor-agent", "OpenCode": "opencode"}
+ERRORS = {
+    "cli-error": "Could not run the bundled gdesk. Check its executable permission.",
+    "unreachable": "Could not reach Ghostdesk. Check that the app is open.",
+    "timeout": "Ghostdesk took over 15 seconds to answer. Retry gdesk who.",
+    "invalid-reply": "Unexpected reply. Check that gdesk and Ghostdesk are from the same build.",
+}
+
+
+def probe():
+    try:
+        reply = subprocess.run([str(GDESK), "who", "--json"], timeout=15,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return "timeout", []
+    except OSError:
+        return "cli-error", []
+    if reply.returncode:
+        return "unreachable", []
+
+    # Project the reply onto a fixed set of safe fields. Never echo a chat name or an error.
+    try:
+        rows = json.loads(reply.stdout)
+        if not isinstance(rows, list):
+            raise ValueError
+        chats = []
+        folders = Counter()
+        for row in rows:
+            if not isinstance(row["agent"], str) or not re.fullmatch(r"g?[0-9]{1,12}", row["id"]):
+                raise ValueError
+            agent = row["agent"]
+            if agent not in TOOLS:
+                continue
+            matched = row.get("matched")
+            chat = {"id": row["id"], "agent": agent, "matched": matched if isinstance(matched, bool) else None}
+            folder = row.get("folder")
+            key = (agent, folder) if isinstance(folder, str) and folder else None
+            folders[key] += 1
+            chats.append((chat, key))
+        return "connected", [dict(chat, sharedFolder=key is not None and folders[key] > 1) for chat, key in chats]
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return "invalid-reply", []
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="gdesk doctor", description=__doc__)
+    parser.add_argument("--json", action="store_true", help="print a machine-readable report")
+    args = parser.parse_args(argv)
+    state, chats = probe()
+    commands = {cmd: shutil.which(cmd) is not None for cmd in TOOLS.values()}
+    advice = []
+    if state in ERRORS:
+        advice.append(ERRORS[state])
+    if not all(commands.values()):
+        advice.append("For a missing command, check its installation and this shell's search path.")
+    if any(c["matched"] is None for c in chats):
+        advice.append("Unknown means the app did not report a session match.")
+    missing = [c for c in chats if c["matched"] is False]
+    if missing:
+        advice.append("For an unmatched chat, retry after the first saved reply. Use gdesk check CHAT for status.")
+    if any(c["sharedFolder"] and c["agent"] in ("Cursor", "OpenCode") for c in missing):
+        advice.append("Same-folder chats can be hard to tell apart. Use chat numbers and verify the target before sending.")
+    if args.json:
+        print(json.dumps(dict(connection=state, commands=commands, chats=chats, advice=advice)))
+    else:
+        print("Ghostdesk", state)
+        for agent, cmd in TOOLS.items():
+            print(f"  {agent:12} {cmd:14} {'found' if commands[cmd] else 'missing'}")
+        if state == "connected" and not chats:
+            print("No open chats detected for these six AIs.")
+        for c in chats:
+            match = {True: "matched", False: "unmatched", None: "unknown"}[c["matched"]]
+            extra = " · shared folder" if c["sharedFolder"] else ""
+            print(f"  #{c['id']} {c['agent']} · session {match}{extra}")
+        for hint in advice:
+            print(hint)
+    return int(state != "connected")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

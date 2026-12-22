@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Connections</title>
+<style>
+* {box-sizing:border-box}
+:root {color-scheme:dark; --line:#303b4b; --muted:#adbbce; --blue:#acd8ff; --green:#84e3c7}
+body {margin:0; background:#131820; color:#f2f5fb; font:14px/1.5 -apple-system,sans-serif}
+main {max-width:920px; margin:auto; padding:20px clamp(14px,3vw,28px)}
+header,.row,nav {display:flex; align-items:center; justify-content:space-between; gap:10px}
+h1,h2,p {margin:0}
+h1 {font-size:21px; letter-spacing:-.5px}
+h2 {font-size:16px; margin-bottom:6px}
+header {margin-bottom:16px}
+small,p {color:var(--muted); font-size:13px}
+#cards {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr)); gap:10px}
+article {border:1px solid var(--line); padding:14px; background:#1b232e; border-radius:12px; overflow-wrap:anywhere}
+code {display:block; margin-top:7px; color:var(--blue); font:12px/1.5 Menlo,monospace; user-select:all; overflow-wrap:anywhere}
+#attention:not(:empty) {border-left:3px solid #d9ab6d; margin:15px 0; padding-left:12px}
+#attention p {color:#ffd8a0}
+nav {justify-content:flex-start; flex-wrap:wrap; margin:14px 0 10px; gap:6px}
+button,input {border:1px solid var(--line); border-radius:8px; font:inherit; background:#1c2430; color:inherit; padding:7px 10px}
+input {width:100%; margin:8px 0}
+button {font-size:13px; cursor:pointer}
+button:hover {background:#29384c}
+button[aria-pressed=true] {color:var(--blue); background:#233f5a; border-color:#396086}
+:focus-visible {outline:2px solid var(--blue)}
+.row {border-bottom:1px solid var(--line); padding:11px 0; overflow-wrap:anywhere}
+.row span {font-size:12px; color:var(--muted); text-align:right; margin-left:auto}
+.row button {flex-shrink:0; padding:4px 8px}
+dialog {background:#1b232e; color:inherit; width:min(92%,480px); border:1px solid var(--line); border-radius:14px}
+dialog::backdrop {background:#080c12bb}
+textarea {width:100%; box-sizing:border-box; font:inherit; border:1px solid var(--line); background:#131820; padding:10px; border-radius:8px; margin:10px 0}
+.row span.good {color:var(--green)}
+.row span.warn {color:#ffd8a0}
+footer {margin:18px 0; color:var(--muted); font-size:12px}
+</style>
+<main>
+<header><h1>Connections</h1><small id="time"></small></header>
+<div id="cards"></div>
+<div id="attention" role="status"></div>
+<nav aria-label="Connection type"></nav>
+<p id="hint"></p>
+<input type="search" placeholder="Filter by name or status" aria-label="Filter connections">
+<section></section>
+<footer></footer>
+</main>
+<dialog>
+<header><h2>Use in chat</h2><button id="close">Close</button></header>
+<p>Edit this request and paste it into the chat you choose.</p>
+<textarea rows="6" aria-label="Request"></textarea>
+<button id="copy">Copy request</button> <small id="note" role="status"></small>
+</dialog>
+<script>
+const $ = selector => document.querySelector(selector)
+let groups = {}, current = ''
+function draft(text) {
+  $('textarea').value = text
+  $('#note').textContent = ''
+  $('dialog').showModal()
+  $('textarea').focus()
+}
+$('#close').onclick = () => $('dialog').close()
+$('#copy').onclick = e => {
+  $('textarea').select()
+  let copied = false
+  try { copied = e.isTrusted && document.execCommand('copy') } catch {}
+  $('#note').textContent = copied ? 'Copied. Paste with ⌘V.' : 'Selected. Press ⌘C to copy.'
+}
+function node(tag, text, cls) {
+  const item = document.createElement(tag)
+  item.textContent = text
+  if (cls) item.className = cls
+  return item
+}
+function card(name, details, action) {
+  const item = document.createElement('article')
+  item.append(node('h2',name), node('p',details), node('code',action))
+  $('#cards').append(item)
+}
+function render() {
+  const group = groups[current]
+  const query = $('input').value.toLowerCase().trim()
+  $('section').replaceChildren()
+  $('nav').replaceChildren()
+  if (!group) return
+  for (const [key,[hint,rows]] of Object.entries(groups)) {
+    const b = node('button', key + ' · ' + rows.length)
+    b.setAttribute('aria-pressed', key === current)
+    b.onclick = () => {current = key; $('input').value = ''; render()}
+    $('nav').append(b)
+  }
+  $('#hint').textContent = group[0]
+  for (const [name,state,request] of group[1]) {
+    if (!(name+' '+state).toLowerCase().includes(query)) continue
+    const row = node('div','','row')
+    const css = /^(running|success|installed)$/.test(state) ? 'good' : /failed|failure|last exit|broken/.test(state) ? 'warn' : ''
+    row.append(node('div',name),node('span',state,css))
+    if (request) {
+      const button = node('button','Use in chat')
+      button.setAttribute('aria-label','Prepare a request for '+name)
+      button.onclick = () => draft(request)
+      row.append(button)
+    }
+    $('section').append(row)
+  }
+  if (!$('section').childElementCount) $('section').append(node('p',query ? 'No matches.' : 'No entries reported.'))
+}
+window.loadPanel = (data,error) => {
+  $('#time').textContent = 'Checked ' + new Date().toLocaleTimeString()
+  for (const el of ['#attention','#cards','#hint','footer']) $(el).replaceChildren()
+  groups = {}
+  if (error || !data) {
+    $('#attention').append(node('p',error || 'Could not load the report.'))
+  } else if ('items' in data) {
+    const project = 'https://github.com/' + data.repo
+    card('GitHub · '+data.repo, 'Watch open work and Actions for five minutes', 'gdesk connections watch --github '+data.repo+' --panel')
+    if (data.items === null) $('#attention').append(node('p','No access to issues, or GitHub did not respond.'))
+    if (data.runs === null) $('#attention').append(node('p','Workflow results unavailable.'))
+    groups = {
+      'Open work':['Up to 12 items, most recently updated first.',(data.items||[]).map(x=>[x.title, x.kind+' #'+x.number,
+        x.kind === 'PR' ? 'Review '+project+'/pull/'+x.number+' for bugs and missing tests. Check Guide Library for a PR review guide. Report here without posting.'
+          : 'Read '+project+'/issues/'+x.number+' and suggest how to reproduce and fix the problem. Report here without posting.'])],
+      'Actions':['Last five workflow runs.',(data.runs||[]).map(x=>[(x.name||'Run')+' · '+x.id, x.conclusion||x.status,
+        'Check '+project+'/actions/runs/'+x.id+' and explain the result. Suggest a fix for any failure. Leave the run unchanged.'])]
+    }
+  } else {
+    const guides = data.guides === 1 ? '1 shared guide' : data.guides+' shared guides'
+    card('Guide Library', guides+' · '+ 'Inventory '+(data.catalogDate||'unavailable'), 'gdesk panel skills')
+    const result = {'local only':'CLI installed · access unchecked','missing':'CLI missing','verified':'Access verified','check failed':'Check failed'}
+    card('GitHub',result[data.github]+' · '+(data.repo||'No GitHub origin here'), data.github === 'verified' ?
+      'gdesk connections github '+(data.repo||'OWNER/REPO')+' --panel' : 'gdesk connections check --panel')
+    for (const info of data.attention) $('#attention').append(node('p',info))
+    groups = {
+      'Commands':['Found on this Mac. Each service can require a separate login.', data.clients.map(x=>[x.name+' · '+x.cli,'installed',
+        'Look up '+x.cli+' with `gdesk skills tools '+x.cli+'` and check what is available for this task. '])],
+      'Connectors':['Plugin and MCP settings from the Guide Library inventory. Access depends on the current AI.', data.connectors.map(x=>[x.name,x.kind+' · '+x.state,
+        'Check whether your chat can use the '+x.name+' '+x.kind+' for this task. Leave its settings unchanged. '])],
+      'Services':['Current process state for services listed by Guide Library. Scheduled jobs can be idle or unloaded.', data.services.map(x=>[x.name,x.state,
+        'Check the current health of '+x.name+' with `gdesk connections --json` and explain any problem. Leave it running as configured.'])]
+    }
+    $('footer').append(node('span','Monitor this panel for five minutes'),node('code','gdesk connections watch --panel'))
+  }
+  if (!(current in groups)) {current=Object.keys(groups)[0]||''; $('input').value=''}
+  render()
+}
+$('input').addEventListener('input',render)
+</script>
+</html>

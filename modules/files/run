@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Find recent edit paths reported by open AI chats. Coverage varies by AI."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import unicodedata
+
+GDESK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../gdesk")
+
+
+def fold(text):
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def display(text):
+    # Keep terminal controls, newlines and text direction overrides out of labels.
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
+def choose(chats, label):
+    query = fold(label.strip().removeprefix("#"))
+    if query == "me":
+        hits = [c for c in chats if c.get("me")]
+    else:
+        hits = [c for c in chats if fold(c["id"]) == query]
+        if query and not hits:
+            hits = [c for c in chats if any(fold(c.get(k, "")) == query for k in ("name", "color", "agent"))]
+    if len(hits) != 1:
+        msg = "More than one AI chat matches." if hits else "No matching AI chat."
+        sys.exit(msg + " Use a chat number from gdesk who.")
+    return hits[0]["id"]
+
+
+def expand(path):
+    return os.path.expanduser(path) if path == "~" or path.startswith("~/") else path
+
+
+def find(chats, words, only, shared):
+    groups = {}
+    for c in chats:
+        for raw in c["files"]:
+            if not raw or "\0" in raw:
+                continue
+            base = expand(c["folder"])
+            path = os.path.normpath(os.path.join(base if os.path.isabs(base) else "", expand(raw)))
+            if not all(word in fold(path) for word in words):
+                continue
+            # Never infer an overlap for two relative paths without a known folder.
+            key = (path, None if os.path.isabs(path) else c["id"])
+            groups.setdefault(key, {})[c["id"]] = {k: c[k] for k in ("id", "name", "agent", "status", "in")}
+
+    rows = []
+    for (path, unknown), people in groups.items():
+        if (only and only not in people) or (shared and len(people) < 2):
+            continue
+        rows.append(dict(path=path, absolute=unknown is None, shared=len(people) > 1,
+                         chats=sorted(people.values(), key=lambda c: c["id"])))
+    return sorted(rows, key=lambda r: (not r["shared"], r["path"], r["chats"][0]["id"]))
+
+
+def main(args):
+    p = argparse.ArgumentParser(prog="gdesk files", description=__doc__, allow_abbrev=False)
+    p.add_argument("words", nargs="*", help="match every word in the path, ignoring case")
+    p.add_argument("--in", dest="chat", metavar="CHAT", help="show paths involving this chat number, name, color or me")
+    p.add_argument("--shared", action="store_true", help="require at least two distinct chats per path")
+    p.add_argument("--json", action="store_true", help="return paths and chat details as JSON")
+    opts = p.parse_intermixed_args(args)
+    try:
+        result = subprocess.run([GDESK, "who", "--json"], capture_output=True, timeout=10, check=True)
+        chats = [c for c in json.loads(result.stdout) if c["agent"] != "shell"]
+        only = choose(chats, opts.chat) if opts.chat is not None else None
+        rows = find(chats, [fold(expand(w)) for w in opts.words], only, opts.shared)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        sys.exit("Can't read recent files from open chats. Try gdesk who.")
+    if opts.json:
+        return print(json.dumps(rows))
+    if not rows:
+        return print("No matching recent edits reported." if chats else "No AI chats are open.")
+    print("Recent edit paths reported by open chats · up to four per chat")
+    for row in rows:
+        marker = "shared  " if row["shared"] else "        "
+        path = display(row["path"]) + ("" if row["absolute"] else " (folder unknown)")
+        names = ", ".join(display(f"{c['name']} #{c['id']}") for c in row["chats"])
+        print(f"{marker}{path}  ·  {names}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

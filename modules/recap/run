@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+import argparse, json, os, subprocess, sys, time
+GDESK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../gdesk")
+
+parser = argparse.ArgumentParser(prog="gdesk recap", description="Summarize open AI chats and recent edits.", allow_abbrev=False)
+parser.add_argument("--json", "--data", action="store_true", help="print the panel data as JSON")
+parser.add_argument("--attention", action="store_true", help="only questions, failed turns and interruptions, skipping Git scans")
+args = parser.parse_args()
+
+r = subprocess.run([GDESK, "who", "--json"], capture_output=True, text=True)
+if r.returncode:
+    sys.exit(r.stderr.strip())
+
+
+def tidy(path):
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path == home or path.startswith(home + "/") else path
+
+
+def unsaved(folder):
+    """How many files in this folder's git project are changed but not committed. None if it is not a project."""
+    try:
+        g = subprocess.run(["git", "--no-optional-locks", "-C", folder, "status", "--porcelain"], capture_output=True, text=True, timeout=5)
+        return len(g.stdout.splitlines()) if g.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def one_line(text):
+    return "".join(ch if ch.isprintable() else " " for ch in text)
+
+
+priority = ("needs you", "failed", "interrupted")
+chats = [c for c in json.loads(r.stdout) if c["agent"] != "shell" and (not args.attention or c["status"] in priority)]
+counts = {} if args.attention else {f: unsaved(f) for f in {c["folder"] for c in chats} if f}
+out = [{"id": c["id"], "name": c["name"], "agent": c["agent"], "status": c["status"] or "open", "in": c["in"], "task": c["task"],
+        "matched": c.get("matched"), "files": [tidy(f) for f in c["files"]], "folder": tidy(c["folder"]),
+        "unsaved": counts.get(c["folder"])} for c in chats]
+# The chats waiting for an answer come first.
+rank = {status: i for i, status in enumerate(priority + ("done", "open"))}
+out.sort(key=lambda c: rank.get(c["status"], len(rank)))
+
+# Compare paths in their own project. Two separate worktrees often share filenames.
+edits = {}
+for c in chats:
+    for path in c["files"]:
+        if not path or (not os.path.isabs(path) and not os.path.isabs(c["folder"])):
+            continue
+        key = os.path.normpath(os.path.join(c["folder"], os.path.expanduser(path)))
+        edits.setdefault(key, {})[c["id"]] = f"{c['name']} #{c['id']}"
+shared = [{"path": tidy(path), "who": list(who.values())} for path, who in sorted(edits.items()) if len(who) > 1]
+
+if args.json:
+    print(json.dumps({"at": time.strftime("%-I:%M %p"), "chats": out, "shared": shared}))
+elif args.attention:
+    if not out:
+        print("No chats reported a question, failure or interruption.")
+    for c in out:
+        task = one_line(c["task"])[:100]
+        print(f"{one_line(c['name'])}  [{c['status']}]  gdesk check {c['id']}" + ("  ·  " + task if task else ""))
+elif not out:
+    print("No AI chats are open.")
+else:
+    if shared:
+        print("More than one chat recently edited these files")
+        for item in shared:
+            print("  " + one_line(item["path"]) + "  ·  " + ", ".join(map(one_line, item["who"])))
+        print()
+    for c in out:
+        status = "done (estimated)" if c["status"] == "done" and c["matched"] is False else c["status"]
+        print(one_line(f"{c['name']}  [{c['id']}, {c['agent']}, {status}, in {c['in']}]"))
+        print("  on:    " + (one_line(c["task"]) or "it does not say"))
+        if c["files"]:
+            print("  files: " + ", ".join(map(one_line, c["files"])))
+        if c["unsaved"]:
+            print(f"  {c['unsaved']} files not saved to git in {one_line(c['folder'])}")

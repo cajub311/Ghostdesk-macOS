@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Search the text gdesk can read in open AI chats. No index or saved transcripts."""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import unicodedata
+
+GDESK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../gdesk")
+CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+SENSITIVE = re.compile(r"(?i:\b(?:password|passwd|secret|token|api[_-]?key|authorization)['\"]?\s*[:=]"
+                       r"|\bbearer\s+\S+|\b(?:sk-|ghp_|github_pat_)\S{12,}|-----BEGIN .{0,30}PRIVATE KEY)"
+                       r"|(?:^|\s)[A-Z_][A-Z_0-9]{2,}=\S")
+
+
+def clean(line):
+    line = " ".join(CONTROL.sub("", line).split())
+    if SENSITIVE.search(line):
+        return ""
+    return unicodedata.normalize("NFC", line)
+
+
+def read(*args, timeout):
+    if timeout <= 0:
+        return None
+    try:
+        r = subprocess.run([GDESK, *args], capture_output=True, encoding="utf-8",
+                           errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+        return r.stdout if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def snapshot(only=None, bodies=None):
+    # Leave time for the panel to open even if a particular chat stops responding.
+    end = time.monotonic() + 23
+    listing = read("who", "--json", timeout=7)
+    if not listing:
+        sys.exit("Can't list the open chats. Try gdesk who.")
+    chats = [c for c in json.loads(listing) if c["agent"] != "shell" and (not only or c["id"] == only)]
+    if only and not chats:
+        sys.exit("No open AI chat with that number. Try gdesk who.")
+    # Bound the whole snapshot as well as each chat before handing it to WebKit.
+    limit = min(240_000, 1_500_000 // max(1, len(chats)))
+    result = []
+    for c in chats:
+        body = read("read", c["id"], "--all", timeout=min(5, end - time.monotonic())) or ""
+        name = clean(c["name"])[:80] or c["agent"]
+        lines = [name, clean(c["title"])[:300], clean(c["task"])[:300]]
+        # Keep the most recent occurrence of repeated lines, newest first.
+        recent = [clean(s) for s in reversed(body[-limit:].splitlines())]
+        clipped = len(body) > limit and body[-limit-1] not in "\r\n"
+        if clipped:
+            # Check the original line before including its suffix in the panel or a match.
+            # Never assume a long uncheckable line was safe just because its label was cut off.
+            cut = len(body) - limit
+            start = body.rfind("\n", 0, cut) + 1
+            end = body.find("\n", cut)
+            end = len(body) if end < 0 else end
+            if end - start > 480_000 or not clean(body[start:end]):
+                recent[-1] = ""
+        lines.extend(recent)
+        if bodies is not None:  # Keep adjacency separate from the deduplicated panel and JSON.
+            bodies[c["id"]] = recent[:-1] if clipped else recent
+        result.append({"id": c["id"], "name": name, "app": c["in"], "status": c["status"] or "open",
+                       "lines": list(dict.fromkeys(s for s in lines if s)),
+                       "partial": "summary only" if not body.strip() else "recent text" if len(body) > limit else ""})
+    return {"at": time.strftime("%-I:%M %p"), "chats": result}
+
+
+def surroundings(recent, hit, radius):
+    # Search newest first, but show each excerpt in reading order.
+    try:
+        i = recent.index(hit)
+    except ValueError:  # A title, name or task with no matching line in the chat.
+        return {"before": [], "after": []}
+
+    def excerpt(lines):
+        return [s[:180] + ("…" if len(s) > 180 else "") for s in reversed(lines) if s and s != hit]
+
+    return {"before": excerpt(recent[i+1:i+1+radius]), "after": excerpt(recent[max(0, i-radius):i])}
+
+
+def search(chats, phrase, limit, context=0, bodies=None):
+    pattern = re.compile(re.escape(phrase), re.I)
+    found = []
+    for chat in chats:
+        snippets, nearby = [], []
+        for line in chat["lines"]:
+            match = pattern.search(line)
+            if match:
+                a, b = max(0, match.start() - 72), match.end() + 100
+                snippets.append(("…" if a else "") + line[a:b] + ("…" if b < len(line) else ""))
+                if context:
+                    nearby.append(surroundings(bodies[chat["id"]], line, context))
+                if len(snippets) >= limit:
+                    break
+        if snippets:
+            found.append({**chat, "lines": snippets})
+            if context:
+                found[-1]["context"] = nearby
+    return found
+
+
+def main(args):
+    # Older versions of gdesk write --data to disk. Only allow the in-memory route.
+    if args == ["--data", "--memory-only"]:
+        return print(json.dumps(snapshot()))
+    p = argparse.ArgumentParser(prog="gdesk search", description=__doc__)
+    p.add_argument("words", nargs="+", help="a word or phrase, ignoring case")
+    p.add_argument("--in", dest="only", metavar="ID", help="one chat number from gdesk who")
+    p.add_argument("--limit", type=int, default=3, help="matches per chat, 1–20 (default 3)")
+    p.add_argument("--context", type=int, default=0, metavar="N", help="show up to N lines on each side of a match (0–5)")
+    p.add_argument("--json", action="store_true", help="return matching snippets as JSON")
+    opts = p.parse_args(args)
+    query = unicodedata.normalize("NFC", " ".join(" ".join(opts.words).split()))
+    if not 1 <= len(query) <= 256:
+        p.error("use a word or phrase up to 256 characters")
+    if not 1 <= opts.limit <= 20:
+        p.error("choose between 1 and 20 lines per chat")
+    if not 0 <= opts.context <= 5:
+        p.error("choose between 0 and 5 lines of context")
+    bodies = {} if opts.context else None
+    chats = snapshot(opts.only, bodies)["chats"]
+    hits = search(chats, query, opts.limit, opts.context, bodies)
+    partial = [f"{c['id']} ({c['partial']})" for c in chats if c["partial"]]
+    if opts.json:
+        return print(json.dumps({"matches": hits, "partial": partial}))
+    if not hits:
+        print("No matches in the available chat text." if chats else "No AI chats are open.")
+    for c in hits:
+        print(f"{c['name']}  [{c['id']}, {c['status']}, in {c['app']}]")
+        for i, line in enumerate(c["lines"]):
+            if opts.context:
+                nearby = c["context"][i]
+                for s in nearby["before"]:
+                    print("    " + s)
+                print("  > " + line)
+                for s in nearby["after"]:
+                    print("    " + s)
+            else:
+                print("  " + line)
+    if partial:
+        print("Limited results for " + ", ".join(partial))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

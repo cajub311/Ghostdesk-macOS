@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Lantern Lake · A lake adventure</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#102731;color:#faf5e6;font:16px/1.4 system-ui,sans-serif}
+main{min-height:100vh;min-height:100dvh;display:grid;grid-template-rows:auto 1fr auto}
+header,section{padding:10px clamp(14px,4vw,36px)}
+header{display:flex;align-items:center;gap:9px;background:#0b202c}
+header strong{font: bold 21px Georgia,serif;margin-right:auto}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:34px;border:1px solid #648489;border-radius:9px;background:#193940;font-size:14px;font-weight:600;padding:6px 12px}
+button:hover:enabled{background:#2d555b}
+button:disabled{cursor:default;opacity:.5}
+:focus-visible{outline:3px solid #ffcc77;outline-offset:3px}
+figure{margin:0;position:relative;min-height:172px;overflow:hidden}
+main:has(#editor:not([hidden])) figure{min-height:114px}
+#lake{position:absolute;inset:0;width:100%;height:100%;--sky:#324579;--middle:#c46477;--edge:#ffbe71;--deep:#183658;--water:#a96177}
+#lake[data-time=blue]{--sky:#152849;--middle:#635582;--edge:#f89582;--water:#62567e;--deep:#0f2846}
+#lake[data-time=night]{--sky:#091937;--middle:#2e4c71;--edge:#599a9e;--water:#2e5c74;--deep:#0b2138}
+stop{transition:stop-color 1.1s}
+#stars{opacity:.3}
+[data-time=blue] #stars{opacity:.7}
+[data-time=night] #stars{opacity:1}
+#stars,#sun,#moon,#paddle,#lights,#birds,#boats,#glow,#lantern{transition:opacity .8s,transform 1.1s}
+#moon,#lights,#birds,#boats,#glow,#lantern{opacity:0}
+[data-time=blue] #sun{transform:translateY(34px)}
+[data-time=night] #sun{transform:translateY(100px)}
+[data-time=night] #moon,[data-scene=fireflies] #lights,[data-scene=loons] #birds,[data-scene=flotilla] #boats,[data-scene=aurora] #glow,[data-scene=cabin] #lantern,[data-scene=flotilla] #lantern{opacity:1}
+[data-scene=water] #paddle,[data-scene=fireflies] #paddle,[data-scene=loons] #paddle{transform:translate(101px,-23px)}
+@keyframes bob{to{transform:translateY(3px)}}
+@keyframes blink{45%,60%{opacity:.16}}
+@keyframes ripple{to{transform:translateX(7px);opacity:.55}}
+@media(prefers-reduced-motion:no-preference){
+.bob{animation:bob 2.2s ease-in-out infinite alternate}
+.blink{animation:blink 2.5s ease-in-out infinite}
+.ripple{animation:ripple 3s ease-in-out infinite alternate}
+}
+@media(prefers-reduced-motion:reduce){#lake *{transition:none}}
+#chapter{display:block;letter-spacing:.16em;text-transform:uppercase;font-weight:750;color:#ffcc83;font-size:11px}
+p{margin:6px 0 14px;font:clamp(18px,3.5vw,23px)/1.25 Georgia,serif;overflow-wrap:anywhere}
+section{padding-block:clamp(12px,3vh,23px)}
+.row{display:flex;gap:10px}
+.row>*{flex:1;min-width:0}
+.choices button,#save{background:#ffda98;color:#162b36;border:0;font-size:15px;min-height:48px;overflow-wrap:anywhere}
+.choices #choice-b{background:#a3e5d6}
+.choices button:hover:enabled,#save:hover:enabled{background:#fff7df}
+[hidden]{display:none!important}
+label{display:block;color:#b8dcd6;font-size:13px;margin-bottom:9px}
+input,textarea{display:block;font-size:15px;width:100%;padding:7px;border:1px solid #67868a;border-radius:6px;background:#0b202c;color:white}
+textarea{resize:vertical}
+@media(max-width:380px){.choices{flex-direction:column}header{gap:6px}header strong{font-size:17px}header button{padding-inline:8px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <svg width="25" height="25" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="none" stroke="#ffcf81"/><path d="M4 20 9 9 20 4 15 15Z" fill="#ffcf81"/><path d="m4 20 5-11 6 6Z" fill="#7fa8aa"/></svg>
+  <strong>The Lantern Lake</strong>
+  <button id="undo" disabled title="Undo the last choice or edit">↶ Undo</button>
+  <button id="edit" aria-controls="editor" aria-expanded="false">Edit</button>
+</header>
+<figure>
+<svg id="lake" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A canoe and a glowing log cabin on a quiet lake" viewBox="0 0 820 380" preserveAspectRatio="xMidYMid slice">
+<defs>
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="var(--sky)"/><stop offset=".7" stop-color="var(--middle)"/><stop offset="1" stop-color="var(--edge)"/></linearGradient>
+  <linearGradient id="water" x2="0" y2="1"><stop stop-color="var(--water)"/><stop offset="1" stop-color="var(--deep)"/></linearGradient>
+  <radialGradient id="halo"><stop stop-color="#ffdd83" stop-opacity=".85"/><stop offset="1" stop-color="#ffbe65" stop-opacity="0"/></radialGradient>
+  <linearGradient id="ribbon" x2="0" y2="1"><stop stop-color="#6be9e1" stop-opacity="0"/><stop offset=".8" stop-color="#62ffe1" stop-opacity=".7"/><stop offset="1" stop-color="#acf99f" stop-opacity="0"/></linearGradient>
+  <path id="pine" d="M-2 0v-16l-25 3 12-13-6 1 10-13-9 2 11-16-6 2 10-17-6 3 8-16 3-17 5 21 6 10-5-1 9 17-6-2 10 15-7-1 11 14-8-2 12 14-25-4V0Z"/>
+  <g id="grove"><use href="#pine" transform="scale(.7)"/><use href="#pine" x="25"/><use href="#pine" transform="translate(50) scale(.56)"/><use href="#pine" transform="translate(69) scale(.84)"/></g>
+  <pattern id="woods" width="36" height="45" patternUnits="userSpaceOnUse"><use href="#grove" transform="translate(3 44) scale(.4)" fill="#303c54"/></pattern>
+  <pattern id="dust" width="154" height="90" patternUnits="userSpaceOnUse" fill="#fffbe4"><circle cx="9" cy="34" r="1.1"/><circle cx="77" cy="18" r=".7"/><circle cx="99" cy="69" r="1.4"/><circle cx="42" cy="80" r=".9"/><path d="m135 11 1 4 4 1-4 1-1 4-1-4-4-1 4-1Z"/></pattern>
+  <g id="boat"><path d="M-50-15Q0 2 50-15L39-3Q36 0 28 0h-56q-8 0-11-3Z" fill="#ce5235"/><path d="M-50-15Q0 2 50-15" fill="none" stroke="#ffda87" stroke-width="3"/><path d="M-40 5h80m-58 5h26" stroke="#e77552" opacity=".6" stroke-width="2"/></g>
+  <g id="loon"><path d="M-24 0q9-13 28-6v-9a7 7 0 1 1 12 1L27-12 16-10 14 0Z" fill="#081623"/><path d="M5-8h8M-13-3h3m3 0h3m3 0h3" stroke="#fdf0db" stroke-width="2"/><circle cx="13" cy="-14" r="1" fill="coral"/></g>
+  <g id="lamp"><circle r="24" fill="url(#halo)"/><rect x="-3" y="-5" width="6" height="10" fill="#ffeb99"/></g>
+  <g id="fly"><circle r="9" fill="url(#halo)"/><circle r="1.8" fill="#fff582"/></g>
+</defs>
+<rect width="820" height="225" fill="url(#sky)"/>
+<rect id="stars" width="820" height="172" fill="url(#dust)"/>
+<g id="glow" aria-label="Northern lights" fill="url(#ribbon)"><path d="M0 0H820V91C630 17 438 182 307 110S100 65 0 112Z"/><path d="M0 15H820V74Q727 165 546 86T263 82T0 120Z" opacity=".7"/></g>
+<g id="sun"><circle cx="330" cy="147" r="110" fill="url(#halo)"/><circle cx="330" cy="147" r="36" fill="#ffeaac"/></g>
+<path id="moon" d="M337 76a24 24 0 1 0 21 34 27 27 0 0 1-21-34" fill="#fff5d1"/>
+<path d="M0 127Q102 109 165 123L288 136 88 134Zm375 11 165-26 196 24Zm-220 17 140-6 92 8Z" fill="#ffcdc1" opacity=".22"/>
+<path d="M0 156 116 164 188 151 271 178 360 159 391 164 488 133 608 171 749 128 820 154V217H0Z" fill="#514565" opacity=".75"/>
+<path d="M0 142 160 168 273 184 349 192 517 160 700 151 820 181V222H0Z" fill="#414059"/>
+<path d="M0 152 160 168 310 198 476 177 820 168V224H0Z" fill="#303c54"/>
+<rect y="180" width="820" height="44" fill="url(#woods)"/>
+<path d="M0 206 335 217 548 208 820 190V225H0Z" fill="#233246"/>
+<rect y="224" width="820" height="156" fill="url(#water)"/>
+<path d="M0 224H820L507 239 402 233 294 248 184 232 0 277Z" fill="#21314a" opacity=".48"/>
+<g class="ripple" fill="none" stroke-linecap="round">
+  <path d="M290 227h84m-61 5h39m-43 6h23m14 0h16m-39 8h47m-84 6h54m-19 10h31m-69 10h35m21 0h43m-68 14h40m-52 17h84m-50 16h45" stroke="#ffda9d" stroke-width="2.5" opacity=".8"/>
+  <path d="M144 231h114m139 4h62m-236 22h32m-80 10h65m163 7h51m41 32h120m-439 23h92m157 13h91m-161 19h172" stroke="#c0eee6" stroke-width="2" opacity=".5"/>
+</g>
+<g fill="#162c3b"><use href="#grove" transform="translate(126 215) scale(.9)"/><use href="#grove" transform="translate(197 217) scale(.61)"/><path d="M0 176 152 201 270 224H0Z"/>
+  <use href="#grove" transform="translate(490 200) scale(1.1)"/><use href="#grove" transform="translate(606 211) scale(1.6)"/><use href="#grove" transform="translate(713 215) scale(2)"/>
+</g>
+<path d="M453 232 478 211 544 204 630 191 738 210 820 190V237L607 253 538 237Z" fill="#102330"/>
+<path d="M464 225 487 209 573 205 622 196 589 212 527 216Z" fill="#53524b"/>
+<g id="cabin" aria-label="Log cabin">
+  <path d="M483 209v-41l29-29 28 29v41Z" fill="#884439"/>
+  <path d="M540 168h47v41h-47Z" fill="#4a3033"/>
+  <path d="M482 175h105m-105 8h105m-105 9h105m-105 9h105" stroke="#231e2b" stroke-width="2" opacity=".5"/>
+  <path d="M550 151v-21h12v28M511 139l49 2 37 32h-59Z" fill="#182537"/>
+  <path d="m475 174 37-37 31 36" fill="none" stroke="#e79358" stroke-width="5"/>
+  <rect x="515" y="178" width="15" height="31" fill="#311f2b"/>
+  <circle cx="507" cy="188" r="36" fill="url(#halo)"/>
+  <path d="M489 179h18v15h-18zm60 0h24v15h-24zm-41-20h8v8h-8Z" fill="#ffdb79"/>
+  <path d="M498 179v15m63-15v15m-72-7h18m42 0h24" stroke="#864233" stroke-width="2"/>
+</g>
+<path id="pier" aria-label="Dock" d="M507 213 453 226v17m41-21v16m-57-4 67-16" stroke="#34212b" stroke-width="5" fill="none"/>
+<path d="m507 213-67 17 8 1 67-16" fill="#df9564"/>
+<use id="lantern" href="#lamp" x="453" y="218"/>
+<path d="M474 238h41m-28 5h49m-59 7h23m-16 6h28m-7 8h24" stroke="#ffba75" opacity=".65" stroke-width="3" class="ripple"/>
+<g id="paddle" aria-label="Red canoe"><g class="bob"><use href="#boat" x="283" y="284"/><path d="m265 261 36 29" stroke="#f8c778" stroke-width="3"/><path d="m290 282 14 13" stroke="#dc884b" stroke-width="7"/></g></g>
+<g id="birds" aria-label="Loon and chicks"><g class="bob"><use href="#loon" x="297" y="261"/><use href="#loon" transform="translate(259 268) scale(.55)"/><use href="#loon" transform="translate(229 264) scale(.45)"/></g></g>
+<g id="boats" aria-label="Lantern boats"><g class="bob"><use href="#boat" transform="translate(397 261) scale(.8)"/><use href="#lamp" x="409" y="248"/><use href="#boat" transform="translate(301 242) scale(.5)"/><use href="#lamp" x="299" y="231"/><use href="#lamp" x="267" y="267"/></g></g>
+<g fill="#0a1d29">
+  <use href="#grove" transform="translate(1 320) scale(3.3)"/><use href="#pine" transform="translate(635 278) scale(1.93)"/><use href="#grove" transform="translate(695 300) scale(3.25)"/>
+  <path d="M0 234 112 280 186 310 255 350 401 380H0Zm820 3-112 24-72 18-43 28-36 8-66 65h329Z"/>
+</g>
+<g id="lights" aria-label="Fireflies"><g class="blink"><use href="#fly" x="286" y="216"/><use href="#fly" x="322" y="179"/><use href="#fly" x="374" y="131"/><use href="#fly" x="405" y="210"/><use href="#fly" x="481" y="164"/></g><use href="#fly" x="261" y="191"/><use href="#fly" x="347" y="221"/><use href="#fly" x="385" y="183"/><use href="#fly" x="424" y="99"/><use href="#fly" x="438" y="155"/></g>
+<g class="blink"><use href="#fly" x="388" y="218"/><use href="#fly" x="414" y="207"/><use href="#fly" x="404" y="225"/></g>
+</svg>
+</figure>
+<section>
+  <div id="story">
+    <div aria-live="polite" aria-atomic="true"><span id="chapter"></span><p id="caption"></p></div>
+    <div class="row choices"><button id="choice-a"></button><button id="choice-b"></button></div>
+  </div>
+  <form id="editor" hidden>
+    <label>Caption<textarea id="words" rows="2" maxlength="140" required></textarea></label>
+    <div class="row">
+      <label>Left choice<input id="left" maxlength="32" required></label>
+      <label>Right choice<input id="right" maxlength="32" required></label>
+    </div>
+    <div class="row"><button id="cancel" type="button">Cancel</button><button id="save">Save edits</button></div>
+  </form>
+</section>
+</main>
+<script>
+const scenes = {
+  dock: ['The dock · Dusk', 'Three lights blink on the lake. A fourth answers from the cabin. Where do you go?', 'Paddle out', 'Visit the cabin', 'water', 'cabin'],
+  water: ['Blue hour · On the water', 'The lights drift into the reeds. A loon calls twice from the other shore.', 'Follow the lights', 'Call back', 'fireflies', 'loons'],
+  cabin: ['Blue hour · On the porch', 'A radio crackles beside an old lantern. Someone has carved “Your turn” into the rail.', 'Tune the radio', 'Light the lantern', 'aurora', 'flotilla'],
+  fireflies: ['Ending 1 of 4 · Little stars', 'A thousand fireflies rise from the reeds. For a minute you’re paddling through the stars.'],
+  loons: ['Ending 2 of 4 · The escort', 'A loon glides over, two chicks in tow. They lead you home the long way.'],
+  aurora: ['Ending 3 of 4 · Sky music', 'You find a station playing a lone fiddle. With every note, a green ribbon curls across the sky.'],
+  flotilla: ['Ending 4 of 4 · The reunion', 'A lantern answers, then another. Every summer neighbor is paddling over for pie.']
+};
+const get = id => document.getElementById(id);
+const fields = [get('words'), get('left'), get('right')];
+const actions = [];
+let current = 'dock';
+function render() {
+  const [chapter, caption, a, b] = scenes[current];
+  get('chapter').textContent = chapter;
+  get('caption').textContent = caption;
+  get('choice-a').textContent = a || 'Play again';
+  get('choice-b').hidden = !b;
+  get('choice-b').textContent = b || '';
+  get('lake').dataset.scene = current;
+  get('lake').dataset.time = current === 'dock' ? 'dusk' : a ? 'blue' : 'night';
+  get('undo').disabled = !actions.length;
+}
+function choose(index) {
+  actions.push({scene: current});
+  current = scenes[current][index] || 'dock';
+  render();
+  get('choice-a').focus({preventScroll:true});
+}
+get('choice-a').onclick = () => choose(4);
+get('choice-b').onclick = () => choose(5);
+get('undo').onclick = () => {
+  const last = actions.pop();
+  current = last.scene;
+  if (last.copy) scenes[current] = last.copy;
+  render();
+};
+function edit(open) {
+  get('story').hidden = open;
+  get('editor').hidden = !open;
+  get('edit').textContent = open ? 'Close' : 'Edit';
+  get('edit').setAttribute('aria-expanded', String(open));
+  if (!open) {
+    render();
+    get('edit').focus();
+    return;
+  }
+  get('undo').disabled = true;
+  fields.forEach((field, i) => {
+    const text = scenes[current][i+1];
+    field.disabled = field.parentElement.hidden = !text;
+    field.value = text || '';
+    field.setCustomValidity('');
+  });
+  fields[0].focus();
+}
+get('edit').onclick = () => edit(get('editor').hidden);
+get('cancel').onclick = () => edit(false);
+get('editor').oninput = event => event.target.setCustomValidity('');
+get('editor').onsubmit = event => {
+  event.preventDefault();
+  const active = fields.filter(field => !field.disabled);
+  const empty = active.find(field => !field.value.trim());
+  if (empty) {
+    empty.setCustomValidity('Add a few words.');
+    empty.reportValidity();
+    return;
+  }
+  const copy = scenes[current].slice();
+  active.forEach((field, i) => scenes[current][i+1] = field.value.trim());
+  if (copy.some((text, i) => text !== scenes[current][i])) actions.push({scene:current, copy});
+  edit(false);
+};
+render();
+</script>
+</body>
+</html>

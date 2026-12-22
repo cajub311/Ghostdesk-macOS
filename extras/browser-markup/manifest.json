@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Ghostdesk Markup",
+  "description": "Circle, draw or point on the current page. Toggle the tools to hide and restore your marks.",
+  "version": "1.0.0",
+  "permissions": ["activeTab", "scripting"],
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_title": "Show or hide drawing tools" },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "mac": "MacCtrl+Command+M", "default": "Ctrl+Shift+Y" }
+    }
+  }
+}

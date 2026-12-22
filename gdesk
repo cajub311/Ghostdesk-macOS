@@ -1,0 +1,745 @@
+#!/usr/bin/env python3
+"""gdesk: see and run the chats, canvas and browser in Ghostdesk. Works for any AI.
+
+See everyone
+  gdesk me [--json]               my chat number, or my chat details with --json
+  gdesk who [--json]              every AI chat on this Mac: what it is doing and its files
+  gdesk check CHAT                see if the AI is waiting, working or had a problem
+  gdesk reply CHAT                last saved answer without menus and progress text
+  gdesk replies 3 8 [--json]      collect completed replies and show who is still busy
+  gdesk read CHAT [--all]         what is on a chat's screen
+  gdesk doctor [--json]           check the app, AI tools and chat matching
+  gdesk files [words] [--shared]  find recent edits and overlaps, --in CHAT filters them
+  gdesk recap [--attention]       see team progress or just questions and stopped turns
+  gdesk watch 3 8 [--until done]  wait for a change in any listed chat or a given status
+  gdesk search "words" [--context N]   recent matches with up to 5 lines either side
+  gdesk history [words] [--last] [--pinned] [--closed]  filter saved conversations
+  gdesk pin ID · gdesk unpin ID   use a chat number or saved conversation ID
+  gdesk reopen                    reopen the last AI chat closed during this run
+  gdesk resume ID [--show]        reopen by saved ID or unique prefix, --show previews the command
+       --last  every chat from the last quit
+  gdesk skills [WORDS]            find local skill guides, or gdesk skills read NAME
+  gdesk panel skills              pick a guide or Guide Library tool and copy a request
+  gdesk skills --hub [WORDS]      search shared Guide Library guides
+  gdesk skills suggest "task"     get up to six matching guides
+  gdesk skills tools [WORDS]      search Guide Library's local app and command catalog
+  gdesk skills show NAME          open a guide in the panel
+  gdesk skills use NAME "task"    draft a request. Add --to CHAT or --new AI to deliver it
+  gdesk doing "short note"        tell the others what you are working on
+  gdesk name CHAT [NAME]          give a chat your own name, such as Maps. No name removes it
+  gdesk keys                      keyboard shortcuts, same list as holding ⌃⌘
+Work together
+  gdesk tell CHAT "message"       message another chat (says who it is from). It stays on this Mac.
+       Got a message that starts "[From ..."? It is from another AI. Reply only to questions,
+       and only once. Never answer a thank-you or an "ok", or two AIs will talk forever.
+  gdesk new [AI] ["job"]          open a chat: claude, claude2, codex, grok, agy, cursor-agent, opencode...
+       --join  in my window   --tab  as a tab   --cwd DIR   --copy NAME  own copy of the git project
+       claude,codex,grok "job"  gives them all the same job, side by side in one window
+  gdesk wait CHAT [SECONDS]       wait until it is done or needs an answer
+       3,4,5 waits for all of them, or for the first with --any
+  gdesk pull CHAT [--show]        copy a Claude, Codex or Grok chat from regular Ghostty to here. The old one stays.
+  gdesk type CHAT "text"          type exactly this and press Return     gdesk key CHAT ctrl+c
+       In a chat you did not open you can't answer a question, and can't press keys or close it while it works.
+       Add --asked only if the user told you to.
+  gdesk join CHAT CHAT · split-off CHAT · show CHAT · close CHAT · shot CHAT
+  gdesk spread                    put all open windows on this screen side by side in an even grid
+Draw on the canvas beside you. Both people and assistants can draw here.
+  gdesk draw FILE --shot          any picture, SVG, HTML page (scripts and animation run), CSV or JSON
+  gdesk draw - --shot <<'END'     the same with no file: SVG, HTML, a Markdown table, arrows or plain words
+  gdesk draw 'Ask -> Check: ok; Check -> Fix -> Check' --shot        arrows become a flow chart
+  gdesk draw - --id plan --title 'Today' --shot    pipe Markdown tasks (- [ ] do this, - [x] done) one per line
+       --shot also prints a close-up picture of what you drew. Look at it. Page errors are printed too.
+       --id NAME names it. Draw the same NAME again and it changes in place.   --w N --h N --x N --y N --title T
+  gdesk draw '[{"type":"rect","id":"a","x":0,"y":0,"w":200,"h":90,"label":"Hi"}]'      exact shapes, as JSON
+       types: pen{points:[[x,y],...],fill} text{x,y,text,size,w}  w wraps it
+              line arrow{x1,y1,x2,y2,label} or {from:ID,to:ID}, which follows what it joins. "flow/Ask" is one box in a diagram
+              rect ellipse{x,y,w,h,label,fill}    fill takes a color, e.g. "#4385ff"
+              diagram{nodes:[{id,label}],edges:[[from,to,label]]} table{rows:[[...],...],title} first row is the heading
+              checklist{title,tasks:[{text,done}]}   the user can tick these. Read back with gdesk canvas read.
+              chart{kind:bar|line,labels,values,title} image{src} html{html,w,h}
+       all take color, width, id. Leave out x and y to put it below everything else.
+  gdesk canvas read | shot [ID...] | remove ID... | clear      Remove your own old items. clear takes everyone's.
+Browser and code
+  gdesk browse ADDRESS            opens beside you, reuses your own browser
+  gdesk page look|text|errors|shot|back|scroll [up] | click N | fill N "text" | enter N | js "return ..."
+  gdesk page wait "text" [--timeout SECONDS]  wait for page text, default 10 seconds
+       Use --in ID to target a specific browser or panel.
+  gdesk changes [DIR]             live view of code changes
+Add-ons (each is a folder in modules/ with a `run` command, a `panel.html`, or both)
+  gdesk panel connections         Guide Library, GitHub, installed clients and service health
+  gdesk connections check          verify GitHub access with a read-only request
+  gdesk connections github [OWNER/REPO]   open issues, PRs and recent workflow runs
+  gdesk connections watch [--panel]       monitor local services for five minutes
+  gdesk connections watch --github OWNER/REPO    follow GitHub work and Actions
+  gdesk outside guide             background tools for Brave, Mac apps and Godot
+  gdesk addons · gdesk panel NAME · gdesk NAME ...
+
+CHAT is a number, a color, an AI or a name from `gdesk who`: 3, blue, codex, "Codex Blue".
+"""
+import base64, csv, difflib, json, math, mimetypes, os, re, shlex, shutil, socket, subprocess, sys, tempfile, time
+
+HOME = os.environ.get("GHOSTDESK_HOME") or os.path.expanduser("~/Library/Application Support/Ghostdesk")
+SOCK = os.path.join(HOME, "gdesk.sock")
+MODULES = os.path.join(os.path.dirname(os.path.realpath(__file__)), "modules")
+# Some launchers may be shell functions.
+AIS = ("claude", "claude2", "codex", "codex2", "grok", "agy", "cursor-agent", "opencode", "gemini", "qwen", "kimi", "goose", "copilot", "amp", "aider", "pi")
+
+
+def ask(op, **kw):
+    me = os.environ.get("DESK_PANE", "")
+    if me.isdigit():
+        kw["from"] = int(me)
+    # Codex and OpenCode can run commands from a shared background server, so they name the chat this way.
+    kw["session"] = os.environ.get("CODEX_THREAD_ID") or os.environ.get("OPENCODE_SESSION_ID") or ""
+    out = json.dumps({"op": op, **kw}).encode() + b"\n"
+    if len(out) > 40_000_000:  # where the app stops reading
+        sys.exit("That is too big to send. Files can be up to about 29 MB.")
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(60)
+    try:
+        s.connect(SOCK)
+    except OSError:
+        sys.exit("Ghostdesk is not open. Open it with: open -g -a Ghostdesk")
+    data = b""
+    try:
+        s.sendall(out)
+        while not data.endswith(b"\n") and (chunk := s.recv(65536)):
+            data += chunk
+    except TimeoutError:
+        sys.exit("Ghostdesk did not answer in 60 seconds.")
+    except OSError:
+        pass  # it closed while answering
+    r = json.loads(data or b'{"error":"Ghostdesk closed before it answered."}')
+    if "error" in r:
+        sys.exit(r["error"])
+    return r["ok"]
+
+
+def flag(args, name, value=False):
+    if name not in args:
+        return None if value else False
+    i = args.index(name)
+    args.pop(i)
+    if not value:
+        return True
+    if i >= len(args):
+        sys.exit(f"{name} needs a value")
+    return args.pop(i)
+
+
+def stop_at_typos(args):
+    """A misspelled option must not be taken for a chat, a program or a folder."""
+    for a in args:
+        if a.startswith("--"):
+            sys.exit(f"Unknown option {a}. Run: gdesk help")
+
+
+def need(args, n, usage, most=None):
+    if not n <= len(args) <= (most or len(args)):
+        sys.exit("Usage: gdesk " + usage)
+
+
+def one(args, usage):
+    """Exactly one chat: a second one must not be left out without a word."""
+    need(args, 1, usage, 1)
+    return args[0]
+
+
+def who(args):
+    as_json = flag(args, "--json")
+    stop_at_typos(args)
+    chats = ask("who")
+    if as_json:
+        return print(json.dumps(chats, indent=1))
+    home = os.path.expanduser("~")
+    for c in chats:
+        print(f"{c['id']:>6}  {c['name']}{' (you)' if c['me'] else ''}  [{c['agent']}, {(c['status'] or 'open') + (', new' if c.get('new') else '')}, in {c['in']}]")
+        if c["title"] and c["title"] != c["task"]:
+            print(f"        title: {c['title']}")
+        if c["task"]:
+            print(f"        doing: {c['task']}")
+        if c["files"]:
+            print("        files: " + ", ".join(f.replace(home, "~") for f in c["files"]))
+
+
+def with_job(run, job):
+    """The command that starts an AI on its first message."""
+    # Most take it as plain text.
+    program = next((w for w in run.split() if "=" not in w), "")
+    how = {"opencode": "--prompt ", "agy": "-i "}.get(os.path.basename(program), "")
+    job = job.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    if job.startswith("-"):
+        job = " " + job  # or it would be read as an option
+    words = shlex.quote(job)
+    # A terminal cuts off a line of about 1,000 letters before its shell is ready, and Tab or Return would press keys.
+    if len(words.encode()) > 700 or not job.isprintable():
+        folder = os.path.join(HOME, "jobs")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        for old in os.scandir(folder):  # from chats that never started
+            if time.time() - old.stat().st_mtime > 86400:
+                os.unlink(old.path)
+        fd, path = tempfile.mkstemp(dir=folder)
+        with os.fdopen(fd, "w") as f:
+            f.write(job)
+        words = f'"$(command cat {shlex.quote(path)}; command rm -f {shlex.quote(path)})"'
+    return f"{run} {how}{words}"
+
+
+def new(args):
+    join, tab = flag(args, "--join"), flag(args, "--tab")
+    cwd = os.path.abspath(os.path.expanduser(flag(args, "--cwd", True) or os.getcwd()))
+    copy = flag(args, "--copy", True)
+    stop_at_typos(args[:1])
+    for a in args[1:]:  # "--coppy menu-fix" is a slip, not part of the job
+        if near := a.startswith("--") and difflib.get_close_matches(a, ["--join", "--tab", "--cwd", "--copy"], 1, 0.75):
+            sys.exit(f"Unknown option {a}. Did you mean {near[0]}?")
+    if not os.path.isdir(cwd):
+        sys.exit(f"No folder {cwd}")
+    # "claude,codex" gives both the same job, side by side in one window.
+    team = args[0].split(",") if args and re.fullmatch(r"[\w.-]+(,[\w.-]+)+", args[0]) else args[:1] or [None]
+    if len(team) > 1:
+        for ai in team:
+            if ai not in AIS and not shutil.which(ai):
+                near = difflib.get_close_matches(ai, AIS, 1)
+                sys.exit(f"No AI or program called {ai}." + (f" Did you mean {near[0]}?" if near else ""))
+    folders = [cwd] * len(team)
+    if copy:
+        if not re.fullmatch(r"[\w.-]+", copy) or copy.startswith((".", "-")):
+            sys.exit("--copy needs a simple name such as menu-fix")
+        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+        if not top:
+            sys.exit(f"{cwd} is not a git project, so it can't be copied with --copy")
+        names = [copy if len(team) == 1 else f"{copy}-{ai}" + (f"-{i + 1}" if team.count(ai) > 1 else "") for i, ai in enumerate(team)]
+        folders = [os.path.join(os.path.dirname(top), ".gdesk-copies", os.path.basename(top) + "-" + name) for name in names]
+        # All of them are looked at before any is made, so a taken name can't leave half a team behind.
+        for name, folder in zip(names, folders):
+            if os.path.lexists(folder):
+                sys.exit(f"{folder} is already there. Use another name. Nothing was made.")
+            if not subprocess.run(["git", "-C", top, "show-ref", "--verify", "--quiet", "refs/heads/" + name]).returncode:
+                sys.exit(f"There is already a branch called {name}. Use another name. Nothing was made.")
+        for i, name in enumerate(names):
+            r = subprocess.run(["git", "-C", top, "worktree", "add", "-b", name, folders[i]], capture_output=True, text=True)
+            if r.returncode:
+                sys.exit(r.stderr.strip())
+            print("copy:", folders[i], file=sys.stderr)
+    elif len(team) > 1:
+        print("They share one folder. Use --copy NAME if they will change files.", file=sys.stderr)
+    ids = []
+    for run, folder in zip(team, folders):
+        if len(args) > 1:
+            run = with_job(run, " ".join(args[1:]))
+        where = dict(join=True, beside=int(ids[0])) if ids else dict(join=join, tab=tab)
+        ids.append(ask("new", run=run, cwd=folder, job=len(args) > 1, **where))
+    print(*ids)
+
+
+def check_chat(args):
+    c = ask("find", to=one(args, "check CHAT"))
+    status, chat = c["status"], c["id"]
+    def clean(s):
+        return "".join(ch for ch in s if ch.isprintable())[:180]
+    print(f"{clean(c['name'])}  #{chat}  ·  {status or 'shell'}  ·  {c['in']}")
+    if c["agent"] == "shell":
+        return print("No AI detected yet. It may still be starting.")
+    if c.get("task"):
+        print(clean(c["task"]))
+    if c.get("lastTool"):
+        print("Last tool  " + clean(c["lastTool"]))
+    if c.get("files"):
+        print("Recent files  " + ", ".join(map(clean, c["files"])))
+    if status == "needs you":
+        print("Waiting for your input. Check the question in the chat before continuing.")
+    elif status in ("failed", "interrupted"):
+        print("The turn stopped without finishing. Check the chat for the error or retry there.")
+    elif not c.get("matched"):
+        print("No matching conversation log yet. This status may be estimated from the screen.")
+    elif status == "done":
+        print(f"Saved conversation found. Read the last answer with gdesk reply {chat}.")
+    else:
+        print("Conversation log found. No completion recorded yet.")
+
+
+def wait(args):
+    usage = "Usage: gdesk wait CHAT[,CHAT...] [SECONDS] [--any]"
+    first = flag(args, "--any")
+    stop_at_typos(args)
+    try:
+        seconds = float(args[1] if len(args) > 1 else 600)
+        if not 1 <= len(args) <= 2 or not math.isfinite(seconds) or seconds < 0:
+            raise ValueError
+    except ValueError:
+        sys.exit(usage + ("\nSeveral chats go together with commas: gdesk wait 3,4,5" if len(args) > 2 else ""))
+    chats = {c["id"]: c for c in [ask("find", to=x) for x in args[0].split(",")]}
+    alone, start, seen, bad = len(chats) == 1, time.monotonic(), {}, False
+
+    def ended(c):
+        """One word for how it ended and a sentence if that is a problem, or None while it is still going."""
+        i, s = c["id"], c["status"]
+        # Two calm looks in a row, so the gap before it starts working does not count as done.
+        calm = seen[i] = seen.get(i, []) + [s] if s in ("done", "needs you", "failed", "interrupted") else []
+        if calm[-2:] == [s, s]:
+            return s, f"{s}. Run gdesk check {i}." if s in ("failed", "interrupted") else ""
+        if s in ("", "open") and time.monotonic() - start > 15:
+            return "unknown", f"Can't tell when {c['name']} is done." if s else f"No AI is running in {c['name']}."
+
+    while True:
+        for i, c in list(chats.items()):
+            if end := ended(c):
+                del chats[i]
+                bad = bad or bool(end[1])
+                if alone and end[1]:
+                    sys.exit(end[1])
+                print(end[0] if alone else f"#{i} {c['name']}: {end[1] or end[0]}", flush=True)
+                if first:
+                    sys.exit(int(bad))
+        if not chats:
+            sys.exit(int(bad))
+        left = start + seconds - time.monotonic()
+        if left <= 0:
+            late = [c["status"] == "working" and "still working" or f"Can't tell yet. It may not be running an AI. See: gdesk read {i}" for i, c in chats.items()]
+            sys.exit(late[0] if alone else "\n".join(f"#{i}: {x}" for i, x in zip(chats, late)))
+        time.sleep(min(2.5, max(0.1, left)))
+        for i in list(chats):  # by number, so a new title or a second match can't confuse it
+            try:
+                chats[i] = ask("find", to=i)
+            except SystemExit as e:
+                if alone:
+                    raise
+                print(f"#{i}: {e}", flush=True)
+                del chats[i]
+                bad = True
+
+
+def resume(args):
+    preview, last = flag(args, "--show"), flag(args, "--last")
+    if len(args) != (0 if last else 1):
+        sys.exit("Usage: gdesk resume ID [--show], or gdesk resume --last [--show] for every chat from the last quit")
+    if not last:
+        return print(ask("resume", text=args[0], show=preview))
+    rows = [r for r in ask("history", text="", last=True) if not r.get("openID")]
+    if not rows:
+        print("Nothing from the last quit is left to reopen.")
+    bad = False
+    for r in rows:
+        title = "".join(x for x in r["title"] if x.isprintable())
+        try:
+            print(ask("resume", text=r["id"], show=preview), title, sep="  ", flush=True)
+        except SystemExit as e:
+            print(f"{title or r['agent']}: {e}", file=sys.stderr)
+            bad = True
+    sys.exit(int(bad))
+
+
+def replies(args):
+    as_json = flag(args, "--json")
+    ids = [x.removeprefix("#") for arg in args for x in arg.split(",")]
+    if not 1 <= len(ids) <= 24 or len(set(ids)) != len(ids) or not all(re.fullmatch(r"g?[1-9][0-9]{0,11}", x) for x in ids):
+        sys.exit("Usage: gdesk replies CHAT... [--json] (1 to 24 distinct chat numbers)")
+    rows = ask("replies", ids=ids)
+    if as_json:
+        return print(json.dumps(rows, ensure_ascii=False))
+    for i, row in enumerate(rows):
+        name = "".join(c for c in row.get("name", "Chat") if c.isprintable())
+        print("\n" * (i > 0) + f"{name}  #{row['id']}  ·  {row['status']}")
+        body = row.get("reply") or row.get("error") or "No open chat with that number."
+        print("".join(c for c in body if c.isprintable() or c in "\n\t").rstrip())
+
+
+def history(args):
+    as_json = flag(args, "--json")
+    last, pinned, closed = flag(args, "--last"), flag(args, "--pinned"), flag(args, "--closed")
+    try:
+        limit = int(flag(args, "--limit", True) or (10000 if as_json else 20))
+        if limit < 1:
+            raise ValueError
+    except ValueError:
+        sys.exit("Use a positive number for --limit.")
+    stop_at_typos(args)
+    rows = ask("history", text=" ".join(args), last=last, pinned=pinned, closed=closed)
+    if as_json:
+        return print(json.dumps(rows[:limit], ensure_ascii=False))
+    if not rows:
+        print("No matching saved chats.")
+    for row in rows[:limit]:
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(row["updated"]))
+        title = "".join(x for x in row["title"] if x.isprintable())
+        star = "★ " if row.get("pinned") else ""
+        here = f"Open #{row['openID']}  " if row.get("openID") else ""
+        print(f"{when}  {row['agent']:<12} {row['id']}  {star}{here}{title}")
+    if len(rows) > limit:
+        print(f"Showing {limit} of {len(rows)}. Add words or use --limit N.")
+
+
+SVG_START = re.compile(r"\s*(<\?xml.*?\?>\s*)?(<!--.*?-->\s*|<!DOCTYPE[^>]*>\s*)*<svg\b", re.S | re.I)
+
+
+def svg_item(text):
+    """WebKit shows an SVG as a picture only if it has its namespace, and needs a size to know its shape."""
+    tag = re.search(r"<svg\b[^>]*>", text, re.I | re.S)
+    if tag:
+        add = "" if re.search(r"\sxmlns\s*=", tag[0]) else ' xmlns="http://www.w3.org/2000/svg"'
+        box = re.search(r"viewBox\s*=\s*[\"']\s*[-\d.e]+[\s,]+[-\d.e]+[\s,]+([\d.e]+)[\s,]+([\d.e]+)", tag[0])
+        if box and not re.search(r"\swidth\s*=", tag[0]) and not re.search(r"\sheight\s*=", tag[0]):
+            add += f' width="{box[1]}" height="{box[2]}"'
+        text = text[:tag.start() + 4] + add + text[tag.start() + 4:]
+    return {"type": "image", "src": "data:image/svg+xml;base64," + base64.b64encode(text.encode()).decode(), "w": 900, "h": 700}
+
+
+def flow(text):
+    """'Start -> Check: ok' as a diagram. Simple Mermaid flowcharts work too."""
+    nodes, edges = {}, []
+
+    def node(part):
+        m = re.fullmatch(r"([\w.-]+)\s*(?:\[+|\(+|\{+)\s*\"?(.*?)\"?\s*(?:\]+|\)+|\}+)", part, re.S)
+        name, label = (m[1], m[2]) if m else (part, None)
+        if label or name not in nodes:
+            nodes[name] = label or name
+        return name
+
+    for line in re.split(r"[\n;]+", text):
+        line = line.strip()
+        if not line or re.match(r"(graph|flowchart)\b(?!.*->)|```|%%", line):
+            continue
+        parts = re.split(r"\s*[-=.]+>\s*(?:\|([^|]*)\|\s*)?", line)
+        names, labels = parts[::2], parts[1::2]
+        if labels and not labels[-1] and (m := re.fullmatch(r"(.*?):\s+(.+)", names[-1], re.S)):
+            names[-1], labels[-1] = m[1], m[2]
+        if not all(n.strip() for n in names):
+            sys.exit(f"Can't read this arrow: {line}\nWrite it like: Start -> Check: ok")
+        names = [node(n.strip()) for n in names]
+        edges += [[p, q, *([w.strip()] if w else [])] for p, q, w in zip(names, names[1:], labels)]
+    return {"type": "diagram", "nodes": [{"id": k, "label": v} for k, v in nodes.items()], "edges": edges}
+
+
+def drawing(raw, name=""):
+    """Works out what somebody wants drawn from the thing itself, so there is no option to remember."""
+    kind = mimetypes.guess_type(name)[0] or ""
+    if kind.startswith("image/") and kind != "image/svg+xml":
+        return {"type": "image", "src": f"data:{kind};base64," + base64.b64encode(raw).decode()}
+    if not name and (kind := next((k for start, k in ((b"\x89PNG", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF8", "gif")) if raw.startswith(start)), "")):
+        return {"type": "image", "src": f"data:image/{kind};base64," + base64.b64encode(raw).decode()}
+    text = raw.decode("utf-8-sig", errors="replace")
+    start = text.lstrip()[:1]
+    if not start:
+        sys.exit("There is nothing in it to draw.")
+    if SVG_START.match(text):
+        return svg_item(text)
+    if start == "<":
+        return {"type": "html", "html": text, "w": 900, "h": 600}
+    if start in "[{":
+        try:
+            return json.loads(text)
+        except ValueError as e:
+            sys.exit(f"That is not valid JSON: {e}")
+    if name.lower().endswith((".csv", ".tsv")):
+        return {"type": "table", "rows": list(csv.reader(text.splitlines(), delimiter="\t" if name.lower().endswith(".tsv") else ","))}
+    lines = text.strip().splitlines()
+    # Only a complete Markdown task list qualifies. Leave mixed prose intact.
+    parts = [line.strip() for line in lines if line.strip()]
+    title = parts.pop(0).lstrip("# ").strip() if re.match(r"^#{1,6}\s", parts[0]) else ""
+    tasks = [re.fullmatch(r"[-*+]\s+\[([ xX])\]\s+(.+)", line) for line in parts]
+    if tasks and all(tasks):
+        return {"type": "checklist", "title": title, "tasks": [
+            {"text": m[2], "done": m[1] != " "} for m in tasks]}
+    if len(lines) > 1 and all(x.strip().startswith("|") for x in lines):  # a Markdown table
+        rows = [[c.strip() for c in x.strip().strip("|").split("|")] for x in lines]
+        return {"type": "table", "rows": [r for r in rows if not all(re.fullmatch(r":?-+:?", c) for c in r)]}
+    if re.search(r"\S\s*[-=.]+>", text):
+        return flow(text)
+    return {"type": "text", "text": text.strip(), "w": 700}
+
+
+def draw(args):
+    shot = flag(args, "--shot")
+    given = {k: flag(args, "--" + k, True) for k in ("w", "h", "x", "y", "id", "title")}
+    try:
+        given = {k: v if k in ("id", "title") else float(v) for k, v in given.items() if v is not None}
+    except ValueError:
+        sys.exit("--w, --h, --x and --y need numbers")
+    files = [f for kind in ("--image", "--svg", "--html") if (f := flag(args, kind, True))]  # the older way to say it
+    stop_at_typos(args)
+    need(files + args, 1, "draw 'A -> B' | FILE | - | JSON      More: gdesk help")
+    items = []
+    for a in files + args:
+        path = os.path.expanduser(a)
+        if a == "-":
+            made = drawing(sys.stdin.buffer.read())
+        elif a in files or os.path.isfile(path):
+            try:
+                with open(path, "rb") as f:
+                    made = drawing(f.read(), path)
+            except OSError as e:
+                sys.exit(f"Can't read {a}: {e.strerror}")
+        elif len(files + args) > 1 or not re.search(r"[\s<>{}\[\]]", a):
+            sys.exit(f"No file called {a}. Put quotes around words you want drawn, or pipe them in: gdesk draw -")
+        else:
+            made = drawing(a.encode())
+        items += made if isinstance(made, list) else [made]
+    if given:
+        if len(items) != 1 or not isinstance(items[0], dict):
+            sys.exit("--id, --title, --w, --h, --x and --y work with one drawing at a time.")
+        if ("w" in given) != ("h" in given) and items[0].get("type") == "image":
+            items[0].pop("w", None), items[0].pop("h", None)  # one side given: the other follows its shape
+        items[0].update(given)
+    answer = ask("draw", items=items)
+    print(answer)
+    if shot and (ids := [i for i in answer.split("\n")[0].split(" ") if i != "removed"]):
+        print(ask("canvas-shot", ids=ids))
+
+
+PAGE = "page look|text|errors|shot|back|scroll [up]|click N|fill N TEXT|enter N|js CODE|wait TEXT [--timeout SECONDS]"
+
+
+def wait_for_page(on, args):
+    import signal
+    import unicodedata
+
+    def fold(s):
+        return " ".join(unicodedata.normalize("NFC", s).casefold().split())
+
+    timeout = flag(args, "--timeout", True)
+    try:
+        seconds = 10 if timeout is None else float(timeout)
+        if not 0.01 <= seconds <= 300:
+            raise ValueError
+    except ValueError:
+        sys.exit("Use --timeout with a number of seconds from 0.01 to 300.")
+    if len(args) != 1 or args[0].startswith("--") or not fold(args[0]):
+        sys.exit('Usage: gdesk page wait "text" [--timeout SECONDS] [--in ID]')
+    needle = fold(args[0])
+
+    # Include time blocked on the app socket, even while a page is still loading.
+    expired = "Timed out waiting for page text."
+    previous = signal.signal(signal.SIGALRM, lambda *_: sys.exit(expired))
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        while True:
+            # page text starts with the title and URL. Neither proves the page is ready.
+            body = ask("page", to=on, text="text").partition("\n\n")[2]
+            if needle in fold(body):
+                break
+            time.sleep(0.25)
+    except SystemExit as error:
+        # WebKit errors may contain page text or the contents of a dialog.
+        if str(error) in (expired, "No browser with that number.", "No browser open. Run: gdesk browse ADDRESS"):
+            raise
+        sys.exit("Could not read the page. Check the browser with gdesk page look.")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    print("found")
+
+
+def page(args):
+    target = flag(args, "--in", True)
+    if target is not None and not re.fullmatch(r"[1-9][0-9]*", target):
+        sys.exit("Use --in with a browser or panel number.")
+    need(args, 1, PAGE)
+    on = target or ""
+    what, rest = args[0], args[1:]
+    if what == "wait":
+        return wait_for_page(on, rest)
+    if what == "js":
+        return print(ask("page", to=on, text="js", js=" ".join(rest)))
+    if what not in ("look", "text", "errors", "shot", "back", "scroll", "click", "fill", "enter"):
+        sys.exit(f"Unknown page command {what}. Usage: gdesk {PAGE}")
+    if what == "scroll":
+        if rest and rest[0] not in ("up", "down"):
+            sys.exit("Usage: gdesk page scroll [up|down]")
+        return print(ask("page", to=on, text=what, value=rest[0] if rest else "down"))
+    if what in ("click", "fill", "enter"):
+        need(rest, 2 if what == "fill" else 1, f"page {what} N" + (" TEXT" if what == "fill" else ""))
+    print(ask("page", to=on, text=what, ref=rest[0] if rest else "", value=" ".join(rest[1:])))
+
+
+def addon(name, part):
+    """The add-on's `run` or `panel.html`, if it has a usable one."""
+    path = os.path.join(MODULES, os.path.basename(name), part)
+    if os.path.isfile(path) and (part != "run" or os.access(path, os.X_OK)):
+        return path
+
+
+def addons():
+    for m in sorted(os.listdir(MODULES)):
+        parts = [how for part, how in (("run", f"gdesk {m}"), ("panel.html", f"gdesk panel {m}")) if addon(m, part)]
+        if not parts:
+            continue
+        try:
+            with open(os.path.join(MODULES, m, "README.md"), encoding="utf-8", errors="replace") as f:
+                title = f.readline().strip("# \n")
+        except OSError:
+            title = "(no README.md)"
+        print(f"{m:12} {title}\n{'':12} {' · '.join(parts)}")
+
+
+def start(run, args):
+    try:
+        os.execv(run, [run, *args])
+    except OSError as e:
+        sys.exit(f"That add-on did not start: {e.strerror}. Its first line must name a program, such as #!/usr/bin/env python3")
+
+
+def panel(name, target=None):
+    from pathlib import Path
+
+    page = addon(name, "panel.html")
+    if not page:
+        sys.exit(f"No add-on panel called {name}. Run: gdesk addons")
+    name = os.path.basename(name)
+    # The page gets its own folder and can read nothing else. `run --data` prints JSON for it.
+    out = os.path.join(HOME, "addons", name)
+    mark = os.path.join(out, "open")
+    if target is not None:
+        if not re.fullmatch(r"[1-9][0-9]*", target):
+            sys.exit("Use --refresh with a panel number.")
+        if (not os.path.isfile(mark) or Path(mark).read_text() != target or
+                not any(v["id"] == target and v["kind"] == "browser" for v in ask("views"))):
+            sys.exit("That panel is no longer open.")
+    os.makedirs(out, exist_ok=True)
+    index = os.path.join(out, "index.html")
+    shutil.copyfile(page, index)
+    # Sensitive add-ons opt in to an in-memory update instead of a permanent data.js.
+    private = bool(addon(name, "memory-only"))
+    data, err = None, ""
+    if run := addon(name, "run"):
+        try:
+            args = [run, "--data"] + (["--memory-only"] if private else [])
+            r = subprocess.run(args, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            if r.returncode:
+                raise ValueError(r.stderr.strip()[-300:] or f"it stopped with code {r.returncode}")
+            data = json.loads(r.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            err = f"The {name} add-on failed: {e}"
+            print(err, file=sys.stderr)
+    if not private:
+        with open(os.path.join(out, "data.js"), "w") as f:
+            f.write(f"window.DATA = {json.dumps(data)}; window.ERROR = {json.dumps(err)};\n")
+
+    # Resolve /tmp and other aliases up front. A reused browser may have navigated
+    # elsewhere. Verify the whole file URL in the same call that supplies the data.
+    index = os.path.realpath(index)
+    check = f"if (location.href !== {json.dumps(Path(index).as_uri())}) return false; "
+    update = (f"window.loadPanel({json.dumps(data)}, {json.dumps(err)});" if private
+              else "setTimeout(() => location.reload(), 50);")
+    def refresh(browser):
+        return ask("page", to=browser, text="js", js=check + update + " return true;")
+
+    # A monitor must stop if its own panel moved or closed, never reopen or follow another one.
+    if target is not None:
+        if not refresh(target):
+            sys.exit("That panel is no longer open.")
+        return print(target)
+    # Asked for again, a panel that is still open is refreshed instead of opened twice.
+    if os.path.exists(mark):
+        with open(mark) as f:
+            was = f.read()
+        if any(v["id"] == was and v["kind"] == "browser" for v in ask("views")) and refresh(was):
+            return print(was)
+    was = ask("browse", text=index, fresh=True, addon=True)["id"]
+    if private and not refresh(was):
+        sys.exit(f"The {name} panel moved before it was ready. Open it again.")
+    with open(mark, "w") as f:
+        f.write(was)
+    print(was)
+
+
+def browse(args):
+    need(args, 1, "browse ADDRESS")
+    to = " ".join(args)
+    if os.path.isfile(to):  # a file in this folder, which the app can't know
+        to = os.path.abspath(to)
+    r = ask("browse", text=to)
+    print(r["title"], r["url"], sep="\n")
+
+
+def changes(args):
+    stop_at_typos(args)
+    folder = os.path.abspath(os.path.expanduser(args[0] if args else "."))
+    if not os.path.isdir(folder):
+        sys.exit(f"No folder {folder}")
+    print(ask("changes", cwd=folder))
+
+
+def canvas(args):
+    if args and args[0] == "remove" and args[1:]:
+        return print(ask("draw", items=[{"type": "remove", "id": i} for i in args[1:]]))
+    if args and args[0] not in ("read", "shot", "clear") or args[1:] and args[0] != "shot":
+        sys.exit("Usage: gdesk canvas [read|shot [ID...]|remove ID...|clear]")
+    print(ask("canvas-" + args[0], **({"ids": args[1:]} if args[1:] else {})) if args else ask("canvas"))
+
+
+def raw(args):
+    need(args, 1, "raw JSON")
+    try:
+        r = json.loads(args[0])
+        op = r.pop("op")
+    except (ValueError, AttributeError, KeyError, TypeError):
+        sys.exit('Usage: gdesk raw \'{"op": "views"}\'')
+    print(json.dumps(ask(op, **r)))
+
+
+def main():
+    cmd, args = (sys.argv[1] if len(sys.argv) > 1 else "help"), sys.argv[2:]
+    if cmd in ("who", "list"): who(args)
+    elif cmd == "read": all_ = flag(args, "--all"); stop_at_typos(args); print(ask("read", to=one(args, "read CHAT [--all]"), all=all_).rstrip())
+    elif cmd == "check": check_chat(args)
+    elif cmd == "reply": print(ask("reply", to=one(args, "reply CHAT. For several: gdesk replies 3 4")))
+    elif cmd == "replies": replies(args)
+    elif cmd == "me":
+        as_json = flag(args, "--json")
+        if args:
+            sys.exit("Usage: gdesk me [--json]")
+        chat = ask("me")
+        print(json.dumps(chat, ensure_ascii=False) if as_json else chat["id"])
+    elif cmd == "history": history(args)
+    elif cmd in ("pin", "unpin"):
+        if len(args) != 1:
+            sys.exit(f"Usage: gdesk {cmd} ID")
+        print(ask(cmd, text=args[0]))
+    elif cmd == "reopen":
+        if args:
+            sys.exit("Usage: gdesk reopen")
+        print(ask("reopen"))
+    elif cmd == "resume": resume(args)
+    elif cmd == "doing": print(ask("doing", text=" ".join(args)))
+    elif cmd == "tell": need(args, 2, "tell CHAT MESSAGE"); print(ask("tell", to=args[0], text=" ".join(args[1:]), name=os.environ.get("GDESK_NAME", "another chat")))
+    elif cmd == "pull": show = flag(args, "--show"); stop_at_typos(args); print(ask("pull", to=one(args, "pull CHAT [--show]"), show=show))
+    elif cmd == "type": asked = flag(args, "--asked"); need(args, 2, "type CHAT TEXT"); print(ask("send", to=args[0], text=" ".join(args[1:]), asked=asked))
+    elif cmd == "key": asked = flag(args, "--asked"); need(args, 2, "key CHAT KEY", 2); print(ask("key", to=args[0], text=args[1], asked=asked))
+    elif cmd == "close": asked = flag(args, "--asked"); print(ask("close", to=one(args, "close CHAT"), asked=asked))
+    elif cmd == "new": new(args)
+    elif cmd == "wait": wait(args)
+    elif cmd == "join": need(args, 2, "join CHAT CHAT", 2); print(ask("join", to=args[0], text=args[1]))
+    elif cmd == "name": need(args, 1, "name CHAT [NAME]"); print(ask("name", to=args[0], text=" ".join(args[1:])))
+    elif cmd in ("split-off", "show", "shot"): print(ask(cmd, to=one(args, cmd + " CHAT")))
+    elif cmd == "spread": print(ask("spread"))
+    elif cmd == "keys":
+        if args:
+            sys.exit("Usage: gdesk keys")
+        print(ask("keys"))
+    elif cmd == "draw": draw(args)
+    elif cmd == "canvas": canvas(args)
+    elif cmd == "browse": browse(args)
+    elif cmd == "page": page(args)
+    elif cmd == "changes": changes(args)
+    elif cmd == "raw": raw(args)
+    elif cmd in ("help", "-h", "--help"): print(__doc__.strip())
+    elif cmd == "addons": addons()
+    elif cmd == "panel":
+        target = flag(args, "--refresh", True)
+        if len(args) != 1:
+            sys.exit("Usage: gdesk panel NAME [--refresh ID]")
+        panel(args[0], target)
+    elif run := addon(cmd, "run"): start(run, args)
+    else:
+        names = ["who", "list", "me", "pin", "unpin", "reopen", "read", "check", "reply", "replies", "search", "history", "resume", "doing", "tell", "pull", "type", "key", "new", "wait",
+                 "join", "split-off", "show", "close", "shot", "spread", "keys", "draw", "canvas", "browse", "page", "changes", "raw",
+                 "help", "addons", "panel"]
+        if os.path.isdir(MODULES):
+            names += [m for m in os.listdir(MODULES) if addon(m, "run")]
+        near = difflib.get_close_matches(cmd, names, n=1)
+        hint = f" Did you mean: {near[0]}?" if near else ""
+        sys.exit(f"Unknown command {cmd}.{hint} Run: gdesk help")
+
+
+main()

@@ -1,0 +1,56 @@
+<!doctype html><meta charset="utf-8"><title>Copies</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src file: 'unsafe-inline'">
+<style>
+body{margin:0;padding:22px;background:#14171c;color:#e6eaee;font:16px/1.45 -apple-system,sans-serif}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:24px 0 6px}p{margin:4px 0;overflow-wrap:anywhere}.dim{color:#9aa5af}
+table{border-collapse:collapse;width:100%;table-layout:fixed}th{text-align:left;font-weight:normal;color:#9aa5af;width:25%}th:nth-child(3){width:90px}
+th,td{padding:8px 12px;vertical-align:top;overflow-wrap:anywhere}tbody tr{background:#1d2127;border-bottom:4px solid #14171c}
+td:first-child{border-left:4px solid #5b6570}.left td:first-child{border-color:#ffb45c}.left .has{color:#ffb45c}
+@media (max-width:640px){
+  thead{display:none}tr,td{display:block}tbody tr{border-left:4px solid #5b6570;padding:8px 0}tbody.left tr{border-left-color:#ffb45c}
+  td,td:first-child{border:0;padding:2px 12px}td[data-label]::before{content:attr(data-label) ": ";color:#9aa5af}
+}
+</style>
+<h1>Copies</h1><div id="out"></div>
+<script src="data.js"></script>
+<script>
+// Folder and branch names are other programs' text, so they only ever go in as textContent.
+const add = (to, tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; to.append(e); return e; };
+const plural = (n, word) => (n || 'no') + ' ' + word + (n === 1 ? '' : 's');
+const out = document.getElementById('out'), d = window.DATA;
+if (!d) add(out, 'p', window.ERROR || 'No data yet. Open this panel from the Show menu or with: gdesk panel copies');
+else {
+  const lead = d.lead.branch || d.lead.asked || 'no branch';
+  add(out, 'p', d.project + ' compared with ' + lead + ', commit ' + d.lead.commit);
+  if (!d.lead.asked) add(out, 'p', 'That is what the main checkout is on.', 'dim');
+  add(out, 'p', 'At ' + d.at + '. Open Copies again for fresh news.', 'dim');
+  for (const [label, b] of [['Installed', d.installed], ['Running', d.running]]) {
+    if (!b) continue;
+    const same = d.copies.filter(r => b.commit && r.commit === b.commit).map(r => r.name);
+    add(out, 'p', label + ': ' + (b.commit ? b.commit.slice(0, 7) + ' with ' + plural(b.edits, 'local edit') + '. ' +
+      (same.length ? 'Same commit as ' + same.join(', ') : 'No copy is on that commit now') : 'unknown. ' + b.why) + (b.pid ? ' (process ' + b.pid + ')' : ''));
+  }
+  const table = (title, rows, cls) => {
+    if (!rows.length) return;
+    add(out, 'h2', title);
+    const t = add(out, 'table', ''), head = add(add(t, 'thead', ''), 'tr', ''), body = add(t, 'tbody', '', cls);
+    for (const h of ['Copy', 'Commits', 'Local edits', 'Tested']) add(head, 'th', h);
+    for (const r of rows) {
+      const tr = add(body, 'tr', ''), first = add(tr, 'td', '');
+      const cell = (label, text, has) => { add(tr, 'td', text, has ? 'has' : '').dataset.label = label; };
+      add(first, 'b', r.name);
+      add(first, 'div', r.branch || 'no branch', 'dim');
+      if (r.problem) add(first, 'div', r.problem + ': ' + r.folder, 'has');
+      cell('Commits', r.ahead === null ? 'unknown' : !r.commit ? 'none yet' :
+        r.ahead ? r.ahead + ' not in' + (r.maybe ? ', ' + r.maybe + ' of them maybe already in' : '') :
+        d.lead.branch && r.branch === d.lead.branch ? 'the lead' : 'all in', r.ahead);
+      cell('Local edits', !r.folder ? 'no folder' : r.edits === null ? 'unknown' : String(r.edits || 'none'), r.edits);
+      cell('Tested', r.tested.length ? r.tested.map(t => t.checks + ' checks' + (t.keep ? ' with chats kept' : '') +
+        (t.in === r.name ? '' : ' in ' + t.in)).join(', ') + (r.edits ? ', not the edits' : '') : 'unknown');
+    }
+  };
+  table('Work left', d.copies.filter(r => r.left), 'left');
+  table('Branches with no folder', d.branches, 'left');
+  table('Nothing left', d.copies.filter(r => !r.left));
+}
+</script>

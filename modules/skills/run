@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Find local skill guides without running them or changing an AI's settings."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+GDESK = Path(__file__).resolve().parents[2] / "gdesk"
+HUB = Path.home() / ".ghostdesk"
+LAUNCHERS = ("claude", "claude2", "codex", "grok", "agy", "cursor-agent", "opencode")
+
+ROOTS = {
+    "hub": ".ghostdesk/skills", "agents": ".agents/skills", "claude": ".claude/skills",
+    "codex": ".codex/skills", "system": ".codex/skills/.system", "cursor": ".cursor/skills",
+    "grok": ".grok/skills", "opencode": ".config/opencode/skills", "gemini": ".gemini/skills",
+    "agy": ".gemini/antigravity/skills",
+}
+NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]*")
+
+
+def files():
+    for source, location in ROOTS.items():
+        root = Path.home() / location
+        for path in sorted(root.glob("*/SKILL.md")):
+            yield source, path.parent.name, path, None
+        if source == "hub":
+            for path in sorted(root.glob("*.md")):
+                if path.stem != "INDEX":
+                    yield source, path.stem, path, None
+    # Keep personal guides first, then the local project, then cached plugin copies.
+    bundled = Path(__file__).resolve().parents[2] / "skills"
+    for path in sorted(bundled.glob("*/SKILL.md")):
+        yield "ghostdesk", path.parent.name, path, None
+    for client in ("codex", "claude", "cursor"):
+        yield from cached_guides(client)
+
+
+def cached_guides(client):
+    # Versions are often commit IDs. Prefer the most recently cached copy of
+    # each named guide so a plugin update doesn't discard older unique guides.
+    cache = Path.home() / f".{client}/plugins/cache"
+    latest = {}
+    packages = sorted(cache.glob("*/*/*"))
+    vendors = {}
+    for version in packages:
+        vendors.setdefault(version.parent.name, set()).add(version.parent.parent.name)
+    for version in packages:
+        vendor, plugin, _ = version.relative_to(cache).parts
+        try:
+            base = version.resolve(strict=True)
+            if not base.is_dir() or not base.is_relative_to(cache.resolve()):
+                continue
+            stamp = version.stat().st_mtime_ns
+        except (OSError, RuntimeError):
+            continue
+        # Some plugins have subpackages or two-level automation folders.
+        for depth in range(3):
+            for file in version.glob("*/" * depth + "skills/*/SKILL.md"):
+                name = file.parent.name
+                scope = file.relative_to(version).parts[:-3]
+                package = plugin if len(vendors[plugin]) == 1 else f"{vendor}.{plugin}"
+                source = ".".join((client, package, *scope))
+                try:
+                    path = file.resolve(strict=True)
+                    if not path.is_relative_to(base) or path.suffix.lower() != ".md" or not path.is_file():
+                        continue
+                except (OSError, RuntimeError):
+                    continue
+                key = source, name
+                if key not in latest or stamp >= latest[key][0]:
+                    latest[key] = stamp, path
+    for (source, name), (_, path) in sorted(latest.items()):
+        yield source, name, path, client.capitalize() + " cache"
+
+
+def description(path):
+    def shorten(value):
+        value = " ".join(value.split())
+        if len(value) <= 240:
+            return value
+        return (value[:239].rsplit(" ", 1)[0] or value[:239]) + "…"
+
+    with path.open(encoding="utf8", errors="replace") as stream:
+        head = stream.read(8192)
+    if head.startswith("---"):
+        meta = head.split("---", 2)[1]
+        match = re.search(r"^description:[ \t]*(.*(?:\n[ \t]+.*)*)", meta, re.M)
+        if match:
+            return shorten(match[1].lstrip(">|+- ").strip("\"'"))
+    return next((shorten(line.strip("# ")) for line in head.splitlines() if line.startswith("# ")), "")
+
+
+def catalog():
+    seen = {}
+    aliases = {}
+    for source, name, file, cached in files():
+        if not NAME.fullmatch(name) or not NAME.fullmatch(source):
+            continue
+        try:
+            path = file.resolve(strict=True)
+            if path.suffix.lower() != ".md" or not path.is_file():
+                continue
+            if path not in seen:
+                key = name if name.lower() not in aliases else f"{source}:{name}"
+                if key.lower() in aliases:
+                    continue
+                info = dict(name=key, description=description(path), sources=[])
+                if cached:
+                    info["cache"] = cached
+                seen[path] = info
+                aliases[key.lower()] = path
+            if source not in seen[path]["sources"]:
+                seen[path]["sources"].append(source)
+            aliases.setdefault(f"{source}:{name}".lower(), path)
+            aliases.setdefault(name.lower(), path)
+        except (OSError, RuntimeError):
+            continue
+    return sorted(seen.values(), key=lambda item: item["name"].lower()), aliases
+
+
+def plain(value, limit):
+    if not isinstance(value, str):
+        return ""
+    return " ".join("".join(c if c.isprintable() else " " for c in value).split())[:limit]
+
+
+def toolbox():
+    """Read Guide Library's optional snapshot. Never run its recipes, scan the machine or refresh the Hub."""
+    path = HUB / "knowledge/discovery/catalog.json"
+    try:
+        if not path.is_file() or path.stat().st_size > 12_000_000:
+            return [], ""
+        data = json.loads(path.read_text(encoding="utf8"))
+    except (OSError, ValueError, RecursionError):
+        return [], ""
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return [], ""
+    rows = []
+    for item in data["items"]:
+        if not isinstance(item, dict) or item.get("kind") not in ("command", "app", "tool", "mcp"):
+            continue
+        if item.get("availability") not in ("installed", "available", "enabled") or item.get("broken_reason"):
+            continue
+        name, key = plain(item.get("name"), 100), item.get("id")
+        if not name or not isinstance(key, str) or not NAME.fullmatch(key):
+            continue
+        rows.append(dict(name=name, id=key, kind=item["kind"], description=plain(item.get("summary"), 240)))
+    return sorted(rows, key=lambda r: r["name"].casefold()), plain(data.get("generated_at"), 10)
+
+
+def guide_key(row):
+    # Qualify the source so a personal guide and a plugin with the same name stay separate.
+    return row["name"] if ":" in row["name"] else row["sources"][0] + ":" + row["name"]
+
+
+def request(key):
+    return f"Read the {key} guide with `gdesk skills read {key}` and use it for this task."
+
+
+def use_guide(argv, aliases):
+    p = argparse.ArgumentParser(prog="gdesk skills use", allow_abbrev=False,
+                                description="Draft a task. Only --to or --new delivers it.")
+    p.add_argument("guide")
+    p.add_argument("task", nargs="*")
+    target = p.add_mutually_exclusive_group()
+    target.add_argument("--to", metavar="CHAT", help="send to an exact open AI chat number")
+    target.add_argument("--new", choices=LAUNCHERS, help="give the task to a new AI chat")
+    a = p.parse_intermixed_args(argv)
+    key = a.guide.lower()
+    if key not in aliases:
+        p.error("Unknown guide. Run gdesk skills WORD or gdesk skills --hub.")
+    if ":" not in key:
+        key = next(k for k, path in aliases.items() if ":" in k and path == aliases[key])
+    task = " ".join(a.task).strip()
+    msg = request(key) + (" " + task if task else "")
+    if a.to is None and a.new is None:
+        return print(msg)
+    if not task or not task.isprintable():
+        p.error("Give a one-line task to send with the guide.")
+    if a.to is not None:
+        number = a.to.removeprefix("#")
+        if not re.fullmatch(r"g?[1-9][0-9]{0,11}", number):
+            p.error("Use a chat number from gdesk who.")
+        args = ["tell", number, msg]
+    else:
+        if len(msg.encode("utf8")) > 600:
+            p.error("Shorten the task for a new chat or use --to with an open chat.")
+        args = ["new", a.new, msg]
+    # Use the ordinary gdesk checks for exact targeting, waiting chats and quoting.
+    sys.exit(subprocess.call([GDESK, *args]))
+
+
+def suggest(rows, text):
+    skip = set("a an and the to for my me i this it want need with can you help make use please how do in on of".split())
+    terms = set(re.findall(r"[^\W_]+", text.casefold())) - skip
+    def score(row):
+        name = row["name"].casefold().split(":")[-1]
+        names = set(re.findall(r"[^\W_]+", name))
+        in_text = terms.intersection(re.findall(r"[^\W_]+", row["description"].casefold()))
+        hits = in_text | (terms & names)
+        # A named tool is more specific than incidental words in a description.
+        weight = 3 * len(hits) + 5 * len(terms & names)
+        default = row["description"].casefold().startswith("default ")
+        return (weight, name == text.casefold(), "hub" in row["sources"], default, "cache" not in row)
+    ranked = [(score(row), row) for row in rows]
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    return [row for rank, row in ranked if rank[0]][:6]
+
+
+def main():
+    p = argparse.ArgumentParser(prog="gdesk skills", allow_abbrev=False, description=__doc__,
+        epilog="read NAME · path NAME · show NAME · suggest TASK · tools WORDS · use NAME TASK [--to CHAT | --new AI]")
+    p.add_argument("words", nargs="*")
+    p.add_argument("--hub", action="store_true", help="only shared Guide Library guides")
+    p.add_argument("--json", action="store_true", help="list matching entries as JSON")
+    p.add_argument("--data", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--memory-only", action="store_true", help=argparse.SUPPRESS)
+    if sys.argv[1:2] == ["use"]:
+        return use_guide(sys.argv[2:], catalog()[1])
+    args = p.parse_intermixed_args()
+    op = args.words[0] if args.words else ""
+    tools = op == "tools"
+    rows, aliases = catalog() if not tools else ([], {})
+    if args.data and args.memory_only:
+        entries, stamp = toolbox()
+        guides = [dict(row, key=guide_key(row), prompt=request(guide_key(row))) for row in rows]
+        payload = dict(guides=guides, tools=entries, date=stamp)
+        selected = os.environ.get("GDESK_SKILL_PREVIEW", "").lower()
+        if selected in aliases:
+            # Read only the explicitly requested guide, into the in-memory page.
+            path = aliases[selected]
+            key = next(r["key"] for r in guides if aliases[r["key"].lower()] == path)
+            try:
+                with path.open(encoding="utf8", errors="replace") as stream:
+                    body = stream.read(64_001)
+            except OSError:
+                sys.exit("That guide is no longer available. Run gdesk skills again.")
+            payload["preview"] = dict(key=key, text=body[:64_000], truncated=len(body) > 64_000)
+        return print(json.dumps(payload))
+    if op in ("read", "path", "show"):
+        if len(args.words) != 2 or args.json or args.data:
+            p.error("Use gdesk skills read|path|show NAME")
+        key = args.words[1].lower()
+        if args.hub and not key.startswith("hub:"):
+            key = "hub:" + key
+        path = aliases.get(key)
+        if not path:
+            sys.exit("No skill with that name. Search with gdesk skills WORD")
+        try:
+            if op == "read":
+                print(path.read_text(encoding="utf8", errors="replace"), end="")
+            elif op == "show":
+                sys.exit(subprocess.call([GDESK, "panel", "skills"], env=dict(os.environ, GDESK_SKILL_PREVIEW=key)))
+            else:
+                print(path)
+        except OSError:
+            sys.exit("That guide is no longer available. Run gdesk skills again.")
+        return
+    if tools:
+        if args.hub:
+            p.error("Use --hub for guides. Tools already come from Guide Library.")
+        rows, stamp = toolbox()
+        args.words.pop(0)
+    if args.hub:
+        rows = [row for row in rows if "hub" in row["sources"]]
+    if op == "suggest":
+        if len(args.words) < 2:
+            p.error("Describe a task, for example gdesk skills suggest test a browser form")
+        found = suggest(rows, " ".join(args.words[1:]))
+    else:
+        words = [word.casefold() for word in args.words]
+        def matches(row):
+            text = " ".join([row["name"], row["description"], row.get("kind", ""), row.get("id", ""), row.get("cache", ""),
+                             *row.get("sources", [])]).casefold()
+            return all(word in text for word in words)
+        found = [row for row in rows if matches(row)]
+    if args.json or args.data:
+        return print(json.dumps(found))
+    if tools:
+        if not rows:
+            sys.exit("No local Guide Library tool catalog. The skills list still works.")
+        print(f"Guide Library catalog · {stamp or 'date unknown'} · {len(found)} {'match' if len(found) == 1 else 'matches'}")
+        for row in found:
+            print(f"{row['name']:<22} {row['kind']:<8} gdesk skills tools {row['id']}")
+        return
+    if not found:
+        sys.exit("No matching guides. Try fewer words or run gdesk skills.")
+    print(f"{len(found)} {'guide' if len(found) == 1 else 'guides'}. Read one with gdesk skills read NAME")
+    for row in found:
+        label = "[Guide Library] " if "hub" in row["sources"] else f'[{row["cache"]}] ' if row.get("cache") else ""
+        print(row["name"].ljust(24), label + plain(row["description"], 108))
+
+
+if __name__ == "__main__":
+    main()

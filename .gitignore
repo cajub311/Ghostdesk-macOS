@@ -1,0 +1,23 @@
+Vendor/
+.build/
+dist/
+.DS_Store
+__pycache__/
+modules/upgrade/news.md
+
+# Local settings, secrets and generated files
+.env
+.env.*
+.claude/
+.codex/
+.swiftpm/
+.vscode/
+*.log
+*.app/
+*.dmg
+*.p12
+*.pem
+*.key
+*.mobileprovision
+*.xcuserstate
+xcuserdata/

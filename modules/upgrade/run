@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""gdesk upgrade [orca|cmux|ghostty]         what is new since last time; the notes go in news.md
+gdesk upgrade seen [orca|cmux|ghostty]    mark what the last look showed as dealt with
+gdesk upgrade engine                      swap in the newest Ghostty engine, or go back if it fails
+gdesk upgrade fetch                       get the engine this project is pinned to (build.sh uses it)"""
+import fcntl, hashlib, json, os, plistlib, re, shutil, signal, subprocess, sys, tempfile
+HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+STATE = os.path.join(HERE, "seen.json")
+NEWS = os.path.join(HERE, "news.md")
+VENDOR = os.path.join(ROOT, "Vendor")
+KIT = os.path.join(VENDOR, "GhosttyKit.xcframework")
+OLD, NEW, TRYING = KIT + ".old", KIT + ".new", os.path.join(VENDOR, "trying")
+ASSET = "GhosttyKit.xcframework.tar.gz"
+SOURCES = {"orca": "Orca", "cmux": "cmux", "ghostty": "Ghostty"}
+seen = json.load(open(STATE))
+
+
+def save():
+    with open(STATE + ".tmp", "w") as f:
+        f.write(json.dumps(seen, indent=1) + "\n")
+    os.replace(STATE + ".tmp", STATE)
+
+
+def gh(path, raw=False):
+    try:
+        r = subprocess.run(["gh", "api", path] + (["-H", "Accept: application/vnd.github.raw"] if raw else []), capture_output=True, text=True)
+    except FileNotFoundError:
+        sys.exit("This needs GitHub's gh command. Get it from https://cli.github.com and run: gh auth login")
+    if r.returncode:
+        sys.exit(f"GitHub did not answer: {r.stderr.strip()}")
+    return r.stdout if raw else json.loads(r.stdout)
+
+
+def num(s):
+    return [int(n) for n in re.findall(r"\d+", s)]
+
+
+def newer(tag, old):
+    return not old or num(tag) > num(old)
+
+
+def app_version(name):
+    try:
+        with open(f"/Applications/{name}.app/Contents/Info.plist", "rb") as f:
+            return plistlib.load(f)["CFBundleShortVersionString"]
+    except OSError:
+        return "not installed"
+
+
+# Each source returns its newest version and the notes for everything after `old` (only the newest if there is no `old`).
+
+def orca(old):
+    found, page = [], 1
+    while page <= 10:
+        batch = gh(f"repos/stablyai/orca/releases?per_page=60&page={page}")
+        rel = [r for r in batch if re.fullmatch(r"v[\d.]+", r["tag_name"]) and not r["prerelease"] and not r["draft"]]
+        found += rel
+        if len(batch) < 60 or (found and not old) or any(not newer(r["tag_name"], old) for r in rel):
+            break
+        page += 1
+    found.sort(key=lambda r: num(r["tag_name"]), reverse=True)
+    notes = [f"# Orca {r['tag_name']} ({r['published_at'][:10]})\n\n{r['body']}\n" for r in found if newer(r["tag_name"], old)]
+    # Who wrote each change and its link triple the length and say nothing about the ability.
+    notes = [re.sub(r" by @\S+ in https://\S+", "", n) for n in notes]
+    return found[0]["tag_name"], notes if old else notes[:1]
+
+
+def cmux(old):
+    # cmux puts its notes in a changelog. Small releases can be missing from it, so "Unreleased" is kept too.
+    tag = gh("repos/manaflow-ai/cmux/releases/latest")["tag_name"]
+    if not newer(tag, old):
+        return tag, []
+    parts = re.split(r"(?m)^(?=## )", gh("repos/manaflow-ai/cmux/contents/CHANGELOG.md", raw=True))[1:]
+    ver = lambda p: (re.match(r"## \[?v?(\d[\d.]*)", p) or [None, ""])[1]
+    keep = [p for p in parts if not ver(p) or (newer(ver(p), old))]
+    if not old:
+        keep = keep[:next((i for i, p in enumerate(keep) if ver(p)), 0) + 1]
+    return tag, ["# cmux " + p[3:] for p in keep]
+
+
+def ghostty(old):
+    tags = [r["ref"].split("/")[-1] for r in gh("repos/ghostty-org/ghostty/git/matching-refs/tags/v")]
+    tags = sorted((t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+", t)), key=num, reverse=True)
+    notes = []
+    for t in [t for t in tags if newer(t, old)] if old else tags[:1]:
+        page = t[1:].replace(".", "-")
+        # The text behind https://ghostty.org/docs/install/release-notes
+        text = gh(f"repos/ghostty-org/website/contents/docs/install/release-notes/{page}.mdx", raw=True)
+        notes.append(f"# Ghostty {t}\n\nFrom https://ghostty.org/docs/install/release-notes/{page}\n\n{text}")
+    return tags[0], notes
+
+
+def engine():
+    kits = [r for r in gh("repos/manaflow-ai/ghostty/releases?per_page=60")
+            if r["tag_name"].startswith("xcframework-") and not r["draft"] and not r["prerelease"]]
+    r = max(kits, key=lambda r: r["published_at"])
+    digest = next(a["digest"] for a in r["assets"] if a["name"] == ASSET) or ""
+    if not digest.startswith("sha256:"):
+        sys.exit("GitHub lists no checksum for the newest engine, so it was left alone.")
+    return r["tag_name"], digest[7:]
+
+
+def look(only):
+    now, news = {}, []
+    for key in only or SOURCES:
+        name = SOURCES[key]
+        now[name], notes = globals()[key](seen.get(name))
+        new = newer(now[name], seen.get(name))
+        print(f"{name}: newest {now[name]}, {'NEW since ' + (seen.get(name) or 'the start') if new else 'nothing new'} (installed here: {app_version(name)})")
+        news += notes
+    if not only:
+        print("Engine:", "up to date" if engine()[0] == seen.get("engine") else "a newer build is out. Run: gdesk upgrade engine")
+    text = "\n".join(news) or "Nothing new.\n"
+    # The first line is what `seen` marks later, so a version that comes out while you read is not skipped.
+    with open(NEWS, "w") as f:
+        f.write(f"<!-- {json.dumps(now)} -->\n{text}")
+    print(f"Release notes: {NEWS} ({len(text.splitlines())} lines)")
+
+
+def mark_seen(only):
+    try:
+        with open(NEWS) as f:
+            now = json.loads(f.readline()[5:-5])
+    except (OSError, ValueError):
+        sys.exit("Look first: gdesk upgrade")
+    now = {k: v for k, v in now.items() if not only or k.lower() in only}
+    if not now:
+        sys.exit("The last look did not include that one.")
+    seen.update(now)
+    save()
+    print("Marked as dealt with:", ", ".join(f"{k} {v}" for k, v in now.items()))
+
+
+def download(tag, sha):
+    """Puts a checked engine at NEW. Nothing in use is touched."""
+    shutil.rmtree(NEW, ignore_errors=True)
+    with tempfile.TemporaryDirectory(dir=VENDOR) as t:
+        f = os.path.join(t, ASSET)
+        print("Downloading the engine (about 130 MB)", flush=True)
+        if subprocess.run(["curl", "-fL", "--retry", "2", "-sS", "-o", f, f"https://github.com/manaflow-ai/ghostty/releases/download/{tag}/{ASSET}"]).returncode:
+            sys.exit("The download failed. Nothing was changed.")
+        h = hashlib.sha256()
+        with open(f, "rb") as d:
+            for chunk in iter(lambda: d.read(1 << 20), b""):
+                h.update(chunk)
+        if h.hexdigest() != sha:
+            sys.exit("The download does not match its checksum. Nothing was changed.")
+        subprocess.run(["/usr/bin/tar", "-xzf", f, "-C", t, "--exclude", "*/ios*"], check=True)
+        new = os.path.join(t, "GhosttyKit.xcframework")
+        info = os.path.join(new, "Info.plist")
+        with open(info, "rb") as d:
+            p = plistlib.load(d)
+        p["AvailableLibraries"] = [l for l in p["AvailableLibraries"] if l["LibraryIdentifier"].startswith("macos")]
+        with open(info, "wb") as d:
+            plistlib.dump(p, d)
+        os.rename(new, NEW)
+
+
+def forget_build():
+    # Swift keeps a compiled copy of the engine's header and trips over it when the engine changes, in either direction.
+    shutil.rmtree(os.path.join(ROOT, ".build"), ignore_errors=True)
+
+
+def go_back():
+    """TRYING exists only while a new engine is on trial. Safe to run at any point, and twice."""
+    if os.path.exists(OLD):
+        shutil.rmtree(KIT, ignore_errors=True)
+        os.rename(OLD, KIT)
+        forget_build()
+    os.remove(TRYING)
+
+
+def lock():
+    os.makedirs(VENDOR, exist_ok=True)
+    f = open(os.path.join(VENDOR, "lock"), "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("Another engine upgrade is running.")
+    if os.path.exists(TRYING):
+        print("An earlier engine upgrade was cut off. Putting the old engine back.")
+        go_back()
+    return f
+
+
+def fetch():
+    if not os.path.exists(KIT):
+        download(seen["engine"], seen["engine_sha256"])
+        os.rename(NEW, KIT)
+
+
+def stop(*_):
+    raise KeyboardInterrupt
+
+
+def swap_engine():
+    if os.path.islink(VENDOR):
+        sys.exit(f"Vendor is a link to {os.path.realpath(VENDOR)}, shared with another copy. Replace it with a real copy first.")
+    tag, sha = engine()
+    if tag == seen.get("engine") and os.path.exists(KIT):
+        return print("Engine is already the newest.")
+    fetch()
+    download(tag, sha)
+    shutil.rmtree(OLD, ignore_errors=True)
+    # Closing the window or stopping the command mid-trial must also bring the old engine back.
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, stop)
+    passed, check = False, None
+    try:
+        open(TRYING, "w").close()
+        os.rename(KIT, OLD)
+        os.rename(NEW, KIT)
+        forget_build()
+        check = subprocess.Popen([os.path.join(ROOT, "check.sh")], env={**os.environ, "GHOSTDESK_TRYING": "1"})
+        passed = check.wait() == 0
+    except KeyboardInterrupt:
+        print("Stopped.")
+        if check:
+            check.terminate()
+            check.wait()
+    finally:
+        if not passed:
+            go_back()
+    if not passed:
+        print("The new engine did not pass, so the old one is back. Rebuilding with it.")
+        subprocess.run([os.path.join(ROOT, "build.sh")])
+        sys.exit("Engine not changed. If the build failed, compare Headers/ghostty.h in the old and new engine.")
+    os.remove(TRYING)
+    seen.update(engine=tag, engine_sha256=sha)
+    save()
+    print("New engine passed. The old one is kept at", OLD)
+
+
+args = [a.lower() for a in sys.argv[1:]]
+if args == ["engine"]:
+    held = lock()
+    swap_engine()
+elif args == ["fetch"]:
+    held = lock()
+    fetch()
+elif args[:1] == ["seen"] and set(args[1:]) <= set(SOURCES):
+    mark_seen(args[1:])
+elif set(args) <= set(SOURCES):
+    look(args)
+else:
+    sys.exit(__doc__)

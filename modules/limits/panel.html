@@ -1,0 +1,30 @@
+<!doctype html><meta charset="utf-8"><title>Limits</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src file: 'unsafe-inline'">
+<style>
+body{margin:0;padding:22px;background:#14171c;color:#e6eaee;font:16px/1.45 -apple-system,sans-serif}
+h1{font-size:22px;margin:0 0 4px}p{margin:4px 0;overflow-wrap:anywhere}.dim{color:#9aa5af}
+article{background:#1d2127;border-radius:8px;padding:12px 16px;margin:14px 0}b{font-size:17px}
+.bar{height:8px;border-radius:4px;background:#333a43;margin:4px 0 2px;overflow:hidden}
+.bar i{display:block;height:100%;background:#5fdc8c}.bar.high i{background:#ffb45c}.bar.out i{background:#ff6b6b}
+</style>
+<h1>Limits</h1><div id="out"></div>
+<script src="data.js"></script>
+<script>
+const add = (to, tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; to.append(e); return e; };
+const out = document.getElementById('out'), d = window.DATA;
+if (!d) add(out, 'p', window.ERROR || 'No data yet. Open this panel from the Show menu or with: gdesk panel limits');
+else {
+  if (d.best) add(out, 'p', d.best);
+  add(out, 'p', 'At ' + d.at + '. Sorted by the fullest limit of each AI. Open Limits again for fresh numbers.', 'dim');
+  for (const a of d.ais) {
+    const box = add(out, 'article', '');
+    add(box, 'b', a.name);
+    for (const x of a.limits) {
+      add(box, 'p', x.used + '% used · ' + x.what);
+      const bar = add(box, 'div', '', 'bar' + (x.used >= 95 ? ' out' : x.used >= 75 ? ' high' : ''));
+      add(bar, 'i', '').style.width = Math.min(100, x.used) + '%';
+      if (x.when) add(box, 'p', x.when, 'dim');
+    }
+  }
+}
+</script>

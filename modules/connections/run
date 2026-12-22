@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Check Ghostdesk's local connections. Only an explicit GitHub check goes online."""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+HUB = Path.home() / ".ghostdesk"
+DISCOVERY = HUB / "knowledge/discovery"
+NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@+-]{0,110}")
+REPO = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}")
+CLIENTS = {"git": "Git", "docker": "Docker", "vercel": "Vercel", "rclone": "Rclone", "glab": "GitLab",
+           "gws": "Google Workspace", "gog": "Google Workspace", "slack": "Slack", "linear": "Linear",
+           "notion": "Notion", "wrangler": "Cloudflare", "netlify": "Netlify", "gh": "GitHub"}
+
+
+def read(path):
+    try:
+        if path.is_file() and path.stat().st_size < 12_000_000:
+            data = json.loads(path.read_text(encoding="utf8"))
+            if isinstance(data, dict):
+                return data
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def call(argv, seconds=5):
+    """Return stdout only on success. No credentials, login prompts or command diagnostics in reports."""
+    try:
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=seconds, encoding="utf8", errors="replace",
+                           env=dict(os.environ, GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1",
+                                    GIT_TERMINAL_PROMPT="0", GH_PAGER="cat"))
+        if p.returncode == 0:
+            return p.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def valid_repo(repo):
+    return bool(REPO.fullmatch(repo)) and repo.split("/")[1] not in (".", "..")
+
+
+def origin():
+    url = call(["git", "remote", "get-url", "origin"]) or ""
+    found = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^\s]+?)/?", url, re.I)
+    repo = found[1].removesuffix(".git") if found else ""
+    return repo if valid_repo(repo) else ""
+
+
+def live_services():
+    # Compare only service labels named by the Hub, ignoring paths, arguments and logs.
+    services = read(DISCOVERY / "services.json").get("services")
+    if not isinstance(services, list):
+        return []
+    labels = {s["label"] for s in services if isinstance(s, dict) and isinstance(s.get("label"), str)
+              and NAME.fullmatch(s["label"])}
+    out = call(["/bin/launchctl", "list"])
+    if out is None:
+        return []
+    states = {}
+    for line in out.splitlines():
+        row = line.split()
+        if len(row) != 3 or row[2] not in labels:
+            continue
+        pid, code, name = row
+        states[name] = "running" if pid.isdigit() else "idle"
+        if not pid.isdigit() and code not in ("0", "-") and re.fullmatch(r"-?\d+", code):
+            states[name] = f"last exit {code}"
+    return [dict(name=label, state=states.get(label, "not loaded")) for label in sorted(labels)]
+
+
+def clients():
+    result = dict(CLIENTS)
+    # An add-on may advertise one local dependency. Its manifest is data, never a command.
+    for path in sorted((ROOT / "modules").glob("*/connection.json")):
+        item = read(path)
+        cli, label = item.get("cli"), item.get("label")
+        if (isinstance(cli, str) and NAME.fullmatch(cli) and isinstance(label, str)
+                and label.isprintable() and 0 < len(label.strip()) <= 60):
+            result.setdefault(cli, label)
+    return [dict(name=name, cli=cli) for cli, name in sorted(result.items()) if shutil.which(cli)]
+
+
+def hub_guides():
+    root = HUB / "skills"
+    seen = set()
+    for path in [*root.glob("*/SKILL.md"), *root.glob("*.md")]:
+        if path.stem == "INDEX":
+            continue
+        try:
+            target = path.resolve(strict=True)
+            if target.suffix.lower() == ".md" and target.is_file():
+                seen.add(target)
+        except (OSError, RuntimeError):
+            pass
+    return len(seen)
+
+
+def snapshot(online=False):
+    data = read(DISCOVERY / "catalog.json")
+    items = data.get("items")
+    try:
+        stamp = datetime.fromisoformat(data["generated_at"].replace("Z", "+00:00")).astimezone()
+        age = int((datetime.now(timezone.utc) - stamp).total_seconds() // 86400)
+        date = stamp.date().isoformat()
+    except (KeyError, AttributeError, ValueError, TypeError, OverflowError, OSError):
+        age, date = -1, ""
+    plugins = []
+    for r in items if isinstance(items, list) else []:
+        if not isinstance(r, dict) or r.get("kind") not in ("plugin", "mcp"):
+            continue
+        if isinstance(r.get("name"), str) and NAME.fullmatch(r["name"]):
+            state = r.get("availability")
+            plugins.append(dict(name=r["name"], kind=r["kind"], state=state if state in
+                                ("enabled", "disabled", "broken", "installed", "available") else "unknown"))
+    gh = shutil.which("gh")
+    state = "local only" if gh else "missing"
+    if gh and online:
+        state = "verified" if call([gh, "api", "--hostname", "github.com", "--method", "GET",
+                                    "user", "--silent"], 8) is not None else "check failed"
+    repo = origin()
+    count = hub_guides()
+    services = live_services()
+    attention = []
+    if not count and HUB.is_dir():
+        attention.append("No guides in ~/.ghostdesk/skills. Check the shared folder.")
+    if DISCOVERY.is_dir() and (not isinstance(items, list) or not items or age < 0):
+        attention.append("Guide Library catalog missing or undated.")
+    elif age >= 1:
+        attention.append(f"Guide Library inventory is {age} {'day' if age == 1 else 'days'} old.")
+    if state == "check failed":
+        attention.append("GitHub did not confirm access. Check your connection and gh auth status.")
+    for s in services:
+        if s["state"].startswith("last exit "):
+            attention.append(f'{s["name"]} · {s["state"]}. See Services for details.')
+    return dict(guides=count, catalogDate=date, github=state, repo=repo,
+                clients=clients(), connectors=plugins, services=services, attention=attention)
+
+
+def github(repo):
+    if not valid_repo(repo):
+        sys.exit("Choose a GitHub project with gdesk connections github OWNER/REPO. No usable GitHub origin here.")
+    cli = shutil.which("gh")
+    if not cli:
+        sys.exit("GitHub CLI (gh) was not found.")
+    def get(path, query):
+        text = call([cli, "api", "--hostname", "github.com", "--method", "GET", f"repos/{repo}/{path}", "--jq", query], 12)
+        try:
+            rows = json.loads(text or "null")
+            if isinstance(rows, list):
+                return rows
+        except ValueError:
+            pass
+        return None
+    entries = get("issues?state=open&sort=updated&per_page=12",
+                  '[.[] | {number,title,kind:(if .pull_request then "PR" else "Issue" end)}]')
+    runs = get("actions/runs?per_page=5", '[.workflow_runs[] | {id,name,status,conclusion}]')
+    return dict(repo=repo, items=entries, runs=runs)
+
+
+def clean(text):
+    return "".join(c for c in str(text) if c.isprintable())[:145]
+
+
+def show(report, as_json, before=None):
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        return
+    print(time.strftime("%H:%M:%S"), "·", report.get("repo") or "No GitHub origin in this folder")
+    if "items" in report:
+        for x in report["items"] or []:
+            print(clean(f"{x['kind']} #{x['number']}  {x['title']}"))
+        for run in report["runs"] or []:
+            print(clean(f"{run['name']}  ·  {run['conclusion'] or run['status']}  ·  run {run['id']}"))
+        for key, title in (("items", "Open issues and PRs"), ("runs", "Workflow runs")):
+            if not report[key]:
+                print(title, "unavailable" if report[key] is None else "· none")
+        sys.stdout.flush()
+        return
+    noun = "guide" if report["guides"] == 1 else "guides"
+    print(f"Guide Library  {report['guides']} {noun}  ·  catalog {report['catalogDate'] or 'unavailable'}")
+    print("GitHub ", report["github"])
+    print("Installed commands ", ", ".join(c["cli"] for c in report["clients"]) or "none detected")
+    print("Hub inventory ", ", ".join(c["name"] for c in report["connectors"] if c["state"] == "enabled") or "no enabled connectors listed")
+    states = {s["name"]: s["state"] for s in report["services"]}
+    print("Hub services ", sum(s == "running" for s in states.values()), "running of", len(states), "tracked")
+    if before:
+        previous = {s["name"]: s["state"] for s in before["services"]}
+        for name in sorted(states.keys() | previous.keys()):
+            if previous.get(name) != states.get(name):
+                print("•", name, previous.get(name, "untracked"), "→", states.get(name, "untracked"))
+    for message in report["attention"]:
+        print("•", message)
+    sys.stdout.flush()
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="gdesk connections", description=__doc__, allow_abbrev=False)
+    parser.add_argument("mode", nargs="?", default="status", choices=["status", "check", "github", "watch"])
+    parser.add_argument("repo", nargs="?", help="OWNER/REPO for github, defaults to this folder's GitHub origin")
+    fmt = parser.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true")
+    fmt.add_argument("--panel", action="store_true", help="show the report in Ghostdesk")
+    parser.add_argument("--seconds", type=int, help="monitor duration, 1–3600 seconds (default 300)")
+    parser.add_argument("--interval", type=int, help="monitor every 5–300 seconds (default 30)")
+    remote = parser.add_mutually_exclusive_group()
+    remote.add_argument("--online", action="store_true", help="also verify GitHub access during watch")
+    remote.add_argument("--github", metavar="OWNER/REPO", help="watch open work and Actions in this project")
+    parser.add_argument("--data", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--memory-only", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_intermixed_args()
+    if args.data:
+        if not args.memory_only or args.mode != "status" or args.online or args.github is not None:
+            parser.error("Use gdesk panel connections for an in-memory report.")
+        request = os.environ.get("GDESK_CONNECTION_REPORT", "")
+        if request.startswith("repo:"):
+            return show(github(request[5:]), True)
+        return show(snapshot(request == "check"), True)
+    if args.mode != "watch" and (args.seconds is not None or args.interval is not None or args.online or args.github is not None):
+        parser.error("Use --seconds, --interval, --online and --github with watch.")
+    if args.mode != "github" and args.repo is not None:
+        parser.error("Use gdesk connections github OWNER/REPO.")
+    repo = args.github
+    if args.mode == "github":
+        repo = args.repo if args.repo is not None else origin()
+    if repo is not None and not valid_repo(repo):
+        parser.error("Choose a GitHub project as OWNER/REPO or run inside a project with a GitHub origin.")
+    seconds = 300 if args.seconds is None else args.seconds
+    interval = 30 if args.interval is None else args.interval
+    if not 1 <= seconds <= 3600 or not 5 <= interval <= 300:
+        parser.error("Use 1–3600 seconds and a 5–300 second interval.")
+    end = time.monotonic() + seconds
+    before = pane = None
+    online = args.mode == "check" or args.online
+    while True:
+        if args.panel:
+            request = "repo:" + repo if repo else "check" if online else "local"
+            cmd = [ROOT / "gdesk", "panel", "connections"] + (["--refresh", pane] if pane else [])
+            r = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, env=dict(os.environ, GDESK_CONNECTION_REPORT=request))
+            if r.returncode:
+                sys.exit(r.returncode)
+            if not pane:
+                pane = r.stdout.strip()
+                if not pane.isdigit():
+                    sys.exit("Could not open Connections.")
+                print(pane, flush=True)
+        else:
+            report = github(repo) if repo else snapshot(online)
+            if report != before:
+                show(report, args.json, before)
+            if args.mode == "github" and report["items"] is None and report["runs"] is None:
+                sys.exit("Could not read this project. Check its name, repository access and your connection.")
+            if args.mode == "check" and report["github"] != "verified":
+                sys.exit(1)
+            before = report
+        if args.mode != "watch":
+            return
+        delay = end - time.monotonic()
+        if delay <= 0:
+            return
+        time.sleep(min(delay, interval))
+        if time.monotonic() >= end:
+            return
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

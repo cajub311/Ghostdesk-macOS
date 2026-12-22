@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>Search Open Chats</title>
+<style>
+:root { color-scheme:dark; background:#14171c; color:#e6eaee; font:15px/1.45 -apple-system,sans-serif }
+body { max-width:860px; margin:auto; padding:0 20px 28px }
+header { position:sticky; top:0; background:#14171c; padding:18px 0 12px; border-bottom:1px solid #363c45 }
+h1 { font-size:21px; margin:0 0 12px }
+section { display:flex; flex-wrap:wrap; gap:8px }
+input,select,button { font:inherit; border:1px solid #4c5665; border-radius:8px; padding:8px 10px; color:inherit; background:#1d222a }
+input { min-width:120px; flex:1 1 230px }
+select { max-width:100% }
+button { cursor:pointer; padding:4px 9px; font-size:14px; color:#9bcfff }
+:focus-visible { outline:2px solid #71b9fa; outline-offset:1px }
+article { margin:12px 0; background:#1d222a; border-left:4px solid #657485; border-radius:8px; padding:12px 16px; overflow-wrap:anywhere }
+article.working { border-color:#5fb0ff } article.done { border-color:#5fdc8c } article.waiting { border-color:#ffb45c }
+strong { font-size:16px; margin-right:10px }
+span,footer,p { color:#acb7c3; font-size:14px }
+p { margin:9px 0 0 }
+blockquote { font:14px/1.5 ui-monospace,monospace; margin:9px 0 0; border-top:1px solid #333b45; padding:8px 0 2px }
+mark { background:#ffe195; border-radius:3px; color:#261c07 }
+footer { margin-top:15px }
+</style>
+<header>
+  <h1>Search Open Chats</h1>
+  <section>
+    <input id="query" type="search" aria-label="Find a word or phrase" placeholder="Find a word or phrase" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="256" autofocus>
+    <select id="which" aria-label="Limit to one chat"><option value="">All chats</option></select>
+  </section>
+  <p role="status" id="count">Choose Show → Search Open Chats to load the chats.</p>
+</header>
+<main></main>
+<footer></footer>
+<script>
+const query = document.querySelector('#query'), which = document.querySelector('#which');
+const out = document.querySelector('main'), count = document.querySelector('#count'), foot = document.querySelector('footer');
+let snapshot;
+
+function add(parent, tag, text) {
+  const child = document.createElement(tag);
+  child.textContent = text;
+  parent.append(child);
+  return child;
+}
+
+function render() {
+  if (!snapshot) return;
+  out.replaceChildren();
+  const phrase = query.value.trim().replace(/\s+/g, ' ').normalize('NFC');
+  const find = new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
+  const chats = snapshot.chats.filter(c => !which.value || c.id === which.value);
+  let matches = 0;
+  for (const c of chats) {
+    const hits = phrase ? c.lines.filter(s => find.test(s)) : [];
+    if (phrase && !hits.length) continue;
+    matches += hits.length;
+    const card = add(out, 'article', '');
+    card.className = c.status === 'needs you' ? 'waiting' : c.status;
+    add(card, 'strong', c.name + ' · ' + c.id);
+    add(card, 'span', [c.app, c.status, c.partial].filter(Boolean).join(' · '));
+    let shown = 0;
+    function next(n) {
+      for (const line of hits.slice(shown, shown+n)) {
+        const m = find.exec(line), start = m.index, end = start + m[0].length;
+        const snippet = add(card, 'blockquote', (start > 72 ? '…' : '') + line.slice(Math.max(0, start-72), start));
+        add(snippet, 'mark', m[0]);
+        snippet.append(line.slice(end, end+100) + (end+100 < line.length ? '…' : ''));
+        shown++;
+      }
+      if (shown < hits.length) {
+        const more = add(card, 'button', 'More lines (' + (hits.length-shown) + ' left)');
+        more.onclick = () => { more.remove(); next(12); };
+      }
+    }
+    next(3);
+  }
+  const n = out.children.length;
+  const summary = n + (n === 1 ? ' chat' : ' chats');
+  count.textContent = !chats.length ? 'No open AI chats.' : !phrase ? summary + ' available. Type to search.' :
+    !matches ? 'No matches in the available chat text.' : matches + (matches === 1 ? ' line in ' : ' lines in ') + summary + '.';
+  const limited = chats.filter(c => c.partial === 'summary only').length;
+  if (limited) count.textContent += ' Only the summary was available for ' + limited + '.';
+}
+
+window.loadPanel = (data, error) => {
+  snapshot = data;
+  const chosen = which.value;
+  which.replaceChildren(new Option('All chats', ''));
+  out.replaceChildren();
+  foot.textContent = '';
+  if (!data) { count.textContent = error || 'No chat data.'; return; }
+  for (const c of data.chats) which.add(new Option(c.name + ' · ' + c.id, c.id));
+  if (data.chats.some(c => c.id === chosen)) which.value = chosen;
+  foot.textContent = 'As of ' + data.at + '. Includes recent Ghostdesk text and the latest available reply in other apps. ' +
+    'Choose Show → Search Open Chats to refresh. Press ⌃⌘F and type the chat name to switch.';
+  render();
+};
+query.oninput = which.onchange = render;
+// Forget the snapshot if this browser pane leaves the panel.
+window.addEventListener('pagehide', () => { query.value = ''; window.loadPanel(null, 'Choose Show → Search Open Chats to refresh.'); });
+</script>
+</html>
