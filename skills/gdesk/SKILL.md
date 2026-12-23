@@ -26,11 +26,17 @@ If it says Ghostdesk is not open, carry on without it. A skill guide does not gi
 | Another chat needs to know something | `gdesk tell CHAT "message"` |
 | the user wants another AI on it | `gdesk new codex "job"`. The job can be long. Add `--copy NAME` if it will edit the same git project |
 | the user wants several AIs on the same job | `gdesk new claude,codex,grok "job" --copy NAME`. It prints their chat numbers. Leave out `--copy` for a question (⌃⌘A does that in the app) |
+| A busy chat should do something after this | `gdesk next CHAT "job"`. It is sent only after a good finish, never as an answer to a question |
+| the user wants another AI to take over a chat | `gdesk carry CHAT AI`. Add `--show` to see the handover without opening anything |
+| You made a page, picture, game, app or file for the user | `gdesk made PATH`, so ⌃⌘E opens it for them |
 | You need its result | `gdesk wait CHAT`, then `gdesk reply CHAT`. `gdesk wait 3,4,5 [SECONDS]` waits for all of them, or for the first with `--any` |
 | You need to know if everyone's work got in | `gdesk copies` shows copies of a project with work the lead branch lacks, and which version is tested, installed and running |
 | You lead several chats | `gdesk watch 3 8 --until done --until "needs you"` then `gdesk replies 3 8 --json` for the answers and individual statuses |
+| `gdesk tell` says the user has something half typed | Wait and try later. If it says Return was not pressed, a question came up there. Leave it |
+| A chat is **paused** | It hit a usage limit. `gdesk check CHAT` says why. Send nothing, `gdesk wait` keeps waiting |
+| the user asks what happened while the user was away | `gdesk recap --away` |
 | A chat seems stuck | `gdesk recap --attention`, `gdesk check CHAT`, then `gdesk doctor` for session matching |
-| You need earlier context | `gdesk search "phrase" --context 2` for open chats, `gdesk history "phrase"` for saved chats |
+| You need earlier context | `gdesk search "phrase" --context 2` for open chats, `gdesk search --past "phrase"` for the words in saved chats, `gdesk history "phrase"` for their titles and folders |
 | the user wants to return to a chat | `gdesk history --pinned` or `gdesk history --closed`, then `gdesk resume ID` or `gdesk reopen` for the last one closed. `gdesk resume --last` reopens all from the last quit. Add `--show` to only list them |
 | A page loads in stages | `gdesk page wait "Results" --timeout 20` |
 | the user wants to see something, or a picture explains it better | **Canvas first**, see below |

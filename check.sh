@@ -17,7 +17,7 @@ if [[ -z $GHOSTDESK_PART ]]; then
       { s=$SECONDS; case $part in # the first ones start their own copies
         chaos) python3 -u tests/chaos.py ${SEED:-1} 100 ;;
         leaks) python3 -u tests/chaos.py leaks ;;
-        filter|again|teamwork|rules|lost|keep|keys|pagejs|tools) python3 -u tests/$part.py ;;
+        filter|again|teamwork|rules|lost|keep|keys|pagejs|since|deliver|next|made|newver|team|carry|owners|freeze|tools) python3 -u tests/$part.py ;;
         *) GHOSTDESK_PART=$part ./check.sh ;;
       esac; code=$?; echo "      $part took $(( SECONDS - s )) s"; exit $code } >$out/$part 2>&1 &
       jobs+=($!)
@@ -29,7 +29,9 @@ if [[ -z $GHOSTDESK_PART ]]; then
   else
     together basics ais logs addons panes teamwork rules filter
     together chaos leaks keep again lost
-    together keys pagejs
+    together keys pagejs since deliver
+    together next made newver team
+    together carry owners freeze
     together windows # about timing, so alone
     together tools
   fi
@@ -179,6 +181,7 @@ python3 -u tests/connections.py || bad=1
 python3 tests/skills.py || bad=1
 for module in search doctor files watch copies; do python3 modules/$module/test.py || bad=1; done
 python3 tests/recap.py || bad=1
+for t in welcome past carry_rules carry_secrets; do python3 tests/$t.py || bad=1; done
 python3 tests/limits.py || bad=1
 python3 -u tests/outside.py || bad=1
 python3 tests/history.py $ai $u1 || bad=1

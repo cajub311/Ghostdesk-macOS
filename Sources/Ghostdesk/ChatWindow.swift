@@ -329,7 +329,7 @@ final class ChatWindow: NSObject, NSWindowDelegate {
         window.subtitle = panes.count == 1 && f.kind == .chat ? f.task : ""
         window.backgroundColor = panes.count == 1 ? f.color : f.color.bright(0.08)
         area.layer?.backgroundColor = NSColor(white: 0.03, alpha: 1).cgColor
-        for p in panes { p.box.refresh(focused: p === f) }
+        for p in panes { p.box.refresh(focused: p === f); p.drawn = p.statusText }
     }
 
     func glow(_ on: Bool) {
@@ -407,7 +407,7 @@ final class ChatWindow: NSObject, NSWindowDelegate {
     static func mayClose(_ panes: [Pane]) -> Bool {
         let procs = Keep.on ? Proc.all() : [:]
         let busy = panes.filter {
-            $0.status == "working" || $0.status == "needs you" || ($0.kind == .chat && $0.agent.isEmpty && Keep.on && !Keep.idle($0.id, procs))
+            $0.isBusy || $0.status == "needs you" || ($0.kind == .chat && $0.agent.isEmpty && Keep.on && !Keep.idle($0.id, procs))
         }
         if busy.isEmpty { return true }
         if Desk.hidden { return false }

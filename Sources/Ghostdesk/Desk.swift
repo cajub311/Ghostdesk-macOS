@@ -130,10 +130,12 @@ final class Desk {
     func join(_ p: Pane, into w: ChatWindow, focus: Bool = false) {
         guard let source = p.win, source !== w, w.root != nil else { return }
         remember([source, w])
-        source.remove(p)
-        w.add(p)
-        w.makeRoom()
-        if focus { p.focus() }
+        keepingKeyboard(focus) {
+            source.remove(p)
+            w.add(p)
+            w.makeRoom()
+            if focus { p.focus() }
+        }
     }
 
     /// Everything in `from` moves into `to`. Chats keep running the whole time.
@@ -181,15 +183,47 @@ final class Desk {
 
     func popOut(_ p: Pane, at point: NSPoint? = nil, focus: Bool = false) {
         guard let w = p.win, w.panes.count > 1 else { return }
-        w.remove(p)
-        let n = open(p, near: w, focus: focus)
-        if let point, let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? n.window.screen {
-            let s = screen.visibleFrame
-            var f = n.window.frame
-            f.size = NSSize(width: min(s.width, f.width), height: min(s.height, f.height))
-            f.origin.x = min(max(s.minX, point.x - 120), s.maxX - f.width)
-            f.origin.y = min(max(s.minY, point.y + 14 - f.height), s.maxY - f.height)
-            n.window.setFrame(f, display: true)
+        keepingKeyboard(focus) {
+            w.remove(p)
+            let n = open(p, near: w, focus: focus)
+            if let point, let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? n.window.screen {
+                let s = screen.visibleFrame
+                var f = n.window.frame
+                f.size = NSSize(width: min(s.width, f.width), height: min(s.height, f.height))
+                f.origin.x = min(max(s.minX, point.x - 120), s.maxX - f.width)
+                f.origin.y = min(max(s.minY, point.y + 14 - f.height), s.maxY - f.height)
+                n.window.setFrame(f, display: true)
+            }
+        }
+    }
+
+    /// The chat the user is typing in. Every window remembers one, so only the window with the keyboard counts.
+    /// Nil while the user is in another app, in Find or in a question.
+    var keyboard: Pane? {
+        guard let w = windows.first(where: \.isKey), let v = w.window.firstResponder as? NSView else { return nil }
+        return w.panes.first { v.isDescendant(of: $0.box) }
+    }
+    static func inView(_ w: NSWindow) -> Bool {
+        w.isVisible && w.isOnActiveSpace && (w.tabGroup?.selectedWindow ?? w) === w
+    }
+    /// For what an AI asks. The chat the user is typing in keeps the keyboard, even if that chat itself moves to another window.
+    /// No window comes forward, and nothing happens while the user is typing anywhere else.
+    func keepingKeyboard(_ focus: Bool = false, _ work: () -> Void) {
+        guard !focus, let had = keyboard, var place = had.win?.window.firstResponder as? NSView else { work(); return }
+        // A search box has a stand-in while the user types in it.
+        if let t = place as? NSTextView, t.isFieldEditor, let box = t.delegate as? NSView { place = box }
+        let was = joining
+        joining = true // a chat the keyboard passes on the way has not been seen
+        work()
+        joining = was
+        let now = keyboard
+        if now === had { return }
+        if let w = had.win, Self.inView(w.window) {
+            w.window.makeFirstResponder(place)
+            if !w.isKey { if Self.hidden { SelfTest.front(w) } else { w.window.makeKey() } }
+        } else if let now { // their chat is gone or out of sight, and their next Return must not answer a question in this one
+            front = now.win
+            if Scan.shared.isAsking(now) { now.win?.window.makeFirstResponder(nil) } else { now.didFocus() }
         }
     }
 

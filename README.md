@@ -17,6 +17,9 @@
 | Review changes | Select changed lines and collect review notes. Prove it works looks for recorded test results in the current Claude or Codex session. |
 | Sketch together | Turn text into a flowchart or checklist. Compare earlier canvas steps and circle a detail to discuss. |
 | Stay focused | Minimize busy windows with Quiet mode. Ghostdesk brings them back when work finishes, fails or needs an answer. |
+| Keep a project moving | Queue a follow-up for a busy chat, or preview a [handoff](modules/carry/README.md) before another assistant takes over. |
+| Catch up | Run `./gdesk recap --away` to find questions and finished work. [Search saved conversations](modules/search/README.md) with `./gdesk search --past "menu fix"`. |
+| Open a result | Press **⌃⌘E** to open the latest page, file or picture the current chat made. Hold **⌃⌘** to see the keyboard shortcuts. |
 
 ## Quick start
 
@@ -44,7 +47,11 @@ Ghostdesk works with terminal programs including Claude Code, Codex, Grok, Antig
 
 ## What stays on your Mac
 
-Ghostdesk reads local session logs and terminal output to find chats and show status. Session IDs, project paths, browser URLs, canvas content and some add-on reports can persist in `~/Library/Application Support/Ghostdesk`. A chat can keep running after quit if you choose **Keep running**. Notifications may show questions.
+Ghostdesk reads local session logs and terminal output to find chats and show status. Session IDs, queued messages, project paths, browser URLs, canvas content and some add-on reports can persist in `~/Library/Application Support/Ghostdesk`. A chat can keep running after quit if you choose **Keep running**. Notifications may show questions.
+
+Use **Chat → Do This Next…** for automatic delivery. An idle chat can receive the task immediately. For a draft you want to send yourself, use **Show → Tools… → Do this next**. Before sharing history with a different provider, preview the message with `./gdesk carry 3 codex --show`, replacing 3 with your chat number. The filter can miss private details.
+
+**Show → Skills** lists bundled and locally installed guides. You can add your own at `~/.ghostdesk/skills/NAME/SKILL.md`. See the [Guide Library](modules/skills/README.md) for the optional tool catalog.
 
 The `gdesk` command uses a local socket. Programs running as your Mac user can interact with chats through it. Use trusted add-ons and review excerpts, files and screenshots before sending them. AI prompts and shared replies go to the providers you choose and count toward their usage limits. Online GitHub checks use your existing GitHub CLI login.
 

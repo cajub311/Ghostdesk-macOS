@@ -21,12 +21,14 @@ struct Chat {
     var isClaude2 = false
     var isCodex2 = false
     var isNew = false       // finished since the user last looked
+    var until = "", reason = ""
     var state: String { isNew ? status + ", new" : status }
     /// What starts another one with the same sign-in.
     var launcher: String { agent == "Claude" ? (isClaude2 ? "claude2" : "claude") : agent == "Codex" ? (isCodex2 ? "codex2" : "codex") : "" }
     var dict: [String: Any] {
         ["id": id, "name": name, "title": title, "color": color, "agent": agent, "status": status, "task": task,
-         "files": files, "folder": cwd, "in": place, "matched": log != nil, "lastTool": lastTool, "new": isNew]
+         "files": files, "folder": cwd, "in": place, "matched": log != nil, "lastTool": lastTool, "new": isNew,
+         "until": until, "reason": reason]
     }
 }
 
@@ -54,8 +56,9 @@ final class Scan {
     private static let oneLine: Set = ["Gemini", "Qwen"]
 
     func start() {
-        timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in self?.refresh(); Layout.save(); History.save() }
+        timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in self?.refresh(); self?.age(); Layout.save(); History.save() }
         timer?.tolerance = 0.5
+        RunLoop.main.add(timer!, forMode: .modalPanel) // or no chat is seen to finish while a box is up
     }
 
     private static func run(_ cmd: String, _ args: [String], timeout: Double = 5) -> String {
@@ -234,7 +237,7 @@ final class Scan {
 
     /// Busy now, or its log moved in the last half hour. An old edit is not a clash.
     func active(_ p: Pane) -> Bool {
-        if p.status == "working" || p.status == "needs you" { return true }
+        if p.status == "working" || p.status == "needs you" || p.status == "paused" { return true }
         guard let path = found[p.id]?.path else { return false }
         // OpenCode keeps all its chats in one database, so only the screen tells about this one.
         let changed = path.hasPrefix("opencode:") ? p.screenChanged
@@ -304,6 +307,7 @@ final class Scan {
                 f.path = (s.1["sessionId"] as? String).flatMap(logs.claude)
                 f.log = f.path.map(logs.read) ?? Log()
                 f.status = Self.word(s.1["status"] as? String)
+                if f.status == "done", let fromLog = f.log.status { f.status = fromLog }
                 return f
             case "Codex":
                 let ours = here.filter { Self.agent($0.pid) == a }
@@ -335,25 +339,26 @@ final class Scan {
         let before = (p.label, p.task), was = p.status, old = found[p.id]
         found[p.id] = f
         // Whatever AI runs in this terminal next did not open those chats.
-        if let old, old.pid != f?.pid, kill(pid_t(old.pid), 0) != 0 { release(String(p.id)) } else if old == nil, f == nil { release(String(p.id)) }
+        if let old, old.pid != f?.pid, kill(pid_t(old.pid), 0) != 0 { Owners.handOver(p) } else if old == nil, f == nil { Owners.handOver(p) }
         defer {
             if before != (p.label, p.task) { p.win?.refreshLabels() }
             if p.status == "needs you", was != p.status { Alerts.shared.needs(p) }
             else if p.status == "failed", was == "working" { Alerts.shared.failed(p) }
             // What an old notification said is over.
             else if was != p.status, was == "needs you" || p.status == "working" { Alerts.shared.clear(p.id) }
-            if p.status == "working" { p.began = p.began ?? Date() } else if p.status != "needs you", let began = p.began {
+            if p.status == "working" { p.began = p.began ?? Date() } else if p.status != "needs you", p.status != "paused", let began = p.began {
                 p.began = nil // a question does not start the clock again
                 if p.status == "done", p.unseen { Alerts.shared.finished(p, after: Date().timeIntervalSince(began)) }
             }
         }
         guard let f else {
-            p.agent = ""; p.status = p.pinged ? "needs you" : ""; p.task = ""; p.files = []; p.unseen = false
+            p.agent = ""; p.status = p.pinged ? "needs you" : ""; p.task = ""; p.files = []; p.unseen = false; p.until = ""
             return
         }
         p.agent = f.agent
         p.files = f.log.files
         p.task = p.note ?? (f.log.task.isEmpty ? f.topic : f.log.task)
+        p.until = f.log.until
         if f.agent == "Claude", let s = f.status { p.status = s } else {
             let screen = p.term?.live ?? ""
             if screen.hashValue != p.screenHash { p.screenHash = screen.hashValue; p.screenChanged = Date() }
@@ -370,20 +375,30 @@ final class Scan {
             told[id] = p.job ? until : nil
         }
         p.status = settle(p.status, String(p.id))
-        if p.status == "working" { p.unseen = false }
+        if let at = f.log.since(p.status) { p.since = at }
+        else if was != p.status { p.since = was.isEmpty && ProcessInfo.processInfo.systemUptime - started < 30 ? nil : Date() } // from before this app started
+        if p.status == "working" || p.status == "paused" { p.unseen = false }
         // Without a log a screen that moved, say in a smaller window, would look like finished work.
-        else if was == "working", p.status != "needs you", f.status != nil, !p.isWatched { p.unseen = true }
+        else if was == "working", p.status != "needs you", p.status != "paused", f.status != nil, !p.isWatched { p.unseen = true }
     }
-    private func release(_ id: String) { for p in Desk.shared.chats where p.opener == id { p.opener = nil } }
+
+    private let started = ProcessInfo.processInfo.systemUptime
+    private var aged = Date.distantPast
+    /// "done 4m" becomes "done 5m", in the windows the user can see.
+    private func age() {
+        guard Date().timeIntervalSince(aged) > 20 else { return }
+        aged = Date()
+        for w in Desk.shared.windows where (Desk.hidden || w.window.occlusionState.contains(.visible)) && w.panes.contains(where: { $0.drawn != $0.statusText }) { w.refreshLabels() }
+    }
 
     /// Right after a message the AI has not started yet. Without this, `gdesk wait` would take the old "done" for an answer.
     private func settle(_ status: String, _ id: String) -> String {
-        guard ["done", "failed", "interrupted"].contains(status), let t = told[id], Date() < t else { return status }
+        guard ["done", "failed", "interrupted", "paused"].contains(status), let t = told[id], Date() < t else { return status }
         return "working"
     }
     func sent(to id: String) {
         told[id] = max(told[id] ?? .distantPast, Date() + 6)
-        if let p = Int(id).flatMap(Desk.shared.find), ["done", "failed", "interrupted"].contains(p.status) { p.status = "working"; p.win?.refreshLabels() }
+        if let p = Int(id).flatMap(Desk.shared.find), ["done", "failed", "interrupted", "paused"].contains(p.status) { p.status = "working"; p.since = Date(); p.win?.refreshLabels() }
     }
 
     /// Fresh check, because the label can be a few seconds old.
@@ -486,10 +501,13 @@ final class Scan {
 
     private func chat(_ p: Pane) -> Chat {
         let f = found[p.id]
-        return Chat(id: String(p.id), name: p.name, title: f?.topic ?? "", color: color(p),
+        var c = Chat(id: String(p.id), name: p.name, title: f?.topic ?? "", color: color(p),
                     agent: p.agent.isEmpty ? "shell" : p.agent, status: p.status, task: p.task, files: p.files, cwd: p.cwd,
                     place: "Ghostdesk", tty: Self.tty(p), log: f?.path, pid: f?.pid ?? 0, lastTool: f?.log.lastTool ?? "",
                     isClaude2: f?.isClaude2 ?? false, isCodex2: f?.isCodex2 ?? false, isNew: p.unseen)
+        c.until = f?.log.until ?? p.until
+        c.reason = f?.log.reason ?? ""
+        return c
     }
 
     var local: [Chat] { Desk.shared.chats.map(chat) }
@@ -522,11 +540,13 @@ final class Scan {
                     continue
                 }
                 let own = sessions[f.pid]?["name"] as? String
-                out.append(Chat(id: id, name: f.slot.isEmpty ? own.map { "\(f.displayName) (\($0))" } ?? f.displayName : "\(f.displayName) \(f.slot)",
+                var c = Chat(id: id, name: f.slot.isEmpty ? own.map { "\(f.displayName) (\($0))" } ?? f.displayName : "\(f.displayName) \(f.slot)",
                                 title: f.topic, color: f.slot, agent: f.agent, status: f.status ?? "open",
                                 task: notes[id] ?? (f.log.task.isEmpty ? f.topic : f.log.task), files: f.log.files,
                                 cwd: row?[2] ?? f.folder, place: row == nil ? Self.app(of: root.pid, procs) : "Ghostty",
-                                tty: tty, ghosttyId: row?[0], log: f.path, pid: f.pid, lastTool: f.log.lastTool, isClaude2: f.isClaude2, isCodex2: f.isCodex2))
+                                tty: tty, ghosttyId: row?[0], log: f.path, pid: f.pid, lastTool: f.log.lastTool, isClaude2: f.isClaude2, isCodex2: f.isCodex2)
+                c.until = f.log.until; c.reason = f.log.reason
+                out.append(c)
             }
             out.sort { ($0.place, $0.tty) < ($1.place, $1.tty) }
             DispatchQueue.main.async { [self] in

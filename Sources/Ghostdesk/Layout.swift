@@ -43,7 +43,7 @@ enum Layout {
         let coder = JSONEncoder()
         coder.outputFormatting = .sortedKeys
         let saved = Saved(windows: windows, extras: extras, openers: openers, unseen: panes.filter(\.unseen).map(\.id),
-                          working: panes.filter { $0.status == "working" }.map(\.id))
+                          working: panes.filter(\.isBusy).map(\.id))
         guard let data = try? coder.encode(saved), data != last else { return }
         // Web addresses can be private.
         if FileManager.default.createFile(atPath: file + ".new", contents: data, attributes: [.posixPermissions: 0o600]),
@@ -65,6 +65,7 @@ enum Layout {
             for x in saved.extras where free[x.id] == nil {
                 guard let kind = Pane.Kind(rawValue: x.kind), kind != .chat else { continue }
                 let p = WebPane.make(kind, cwd: x.cwd, owner: still(x.opener))
+                p.opener = still(x.opener)
                 if let a = x.address, a != "about:blank" { p.web?.go(a) }
                 free[x.id] = p
             }

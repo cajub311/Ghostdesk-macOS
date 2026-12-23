@@ -10,7 +10,7 @@ import time
 
 GDESK = str(Path(__file__).resolve().parents[2] / "gdesk")
 FIELDS = ("status", "task", "files")
-STATES = ("working", "done", "needs you", "failed", "interrupted", "open")
+STATES = ("working", "done", "needs you", "failed", "interrupted", "paused", "open")
 
 
 def snapshot(ids, remaining):

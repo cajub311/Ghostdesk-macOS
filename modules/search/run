@@ -6,10 +6,16 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 
-GDESK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../gdesk")
+HERE = os.path.dirname(os.path.realpath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import past
+
+GDESK = os.path.join(HERE, "../../gdesk")
 CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 SENSITIVE = re.compile(r"(?i:\b(?:password|passwd|secret|token|api[_-]?key|authorization)['\"]?\s*[:=]"
                        r"|\bbearer\s+\S+|\b(?:sk-|ghp_|github_pat_)\S{12,}|-----BEGIN .{0,30}PRIVATE KEY)"
@@ -112,20 +118,43 @@ def main(args):
     p = argparse.ArgumentParser(prog="gdesk search", description=__doc__)
     p.add_argument("words", nargs="+", help="a word or phrase, ignoring case")
     p.add_argument("--in", dest="only", metavar="ID", help="one chat number from gdesk who")
-    p.add_argument("--limit", type=int, default=3, help="matches per chat, 1–20 (default 3)")
+    p.add_argument("--limit", type=int, default=None, help="matches per chat, 1–20 (default 3)")
     p.add_argument("--context", type=int, default=0, metavar="N", help="show up to N lines on each side of a match (0–5)")
     p.add_argument("--json", action="store_true", help="return matching snippets as JSON")
+    p.add_argument("--past", action="store_true", help="search saved conversations, not only open chats")
+    p.add_argument("--days", type=int, default=30, help="with --past, how many days to search (default 30)")
+    p.add_argument("--ai", default="", help="with --past, one AI name")
     opts = p.parse_args(args)
     query = unicodedata.normalize("NFC", " ".join(" ".join(opts.words).split()))
     if not 1 <= len(query) <= 256:
         p.error("use a word or phrase up to 256 characters")
-    if not 1 <= opts.limit <= 20:
+    if opts.past:
+        if opts.only or opts.context:
+            p.error("--past cannot be combined with --in or --context")
+        if opts.days < 1:
+            p.error("choose at least 1 day")
+        limit = 20 if opts.limit is None else opts.limit
+        if limit < 1:
+            p.error("choose a positive --limit")
+        timer = threading.Timer(1, past.hint)
+        timer.start()
+        try:
+            hits, note = past.find_hits(query, opts.days, opts.ai, limit, clean, time.monotonic() + 20)
+        finally:
+            timer.cancel()
+        if hits is None:
+            p.error(note)
+        return past.show(hits, note, opts.json)
+    if opts.days != 30 or opts.ai:
+        p.error("--days and --ai need --past")
+    limit = 3 if opts.limit is None else opts.limit
+    if not 1 <= limit <= 20:
         p.error("choose between 1 and 20 lines per chat")
     if not 0 <= opts.context <= 5:
         p.error("choose between 0 and 5 lines of context")
     bodies = {} if opts.context else None
     chats = snapshot(opts.only, bodies)["chats"]
-    hits = search(chats, query, opts.limit, opts.context, bodies)
+    hits = search(chats, query, limit, opts.context, bodies)
     partial = [f"{c['id']} ({c['partial']})" for c in chats if c["partial"]]
     if opts.json:
         return print(json.dumps({"matches": hits, "partial": partial}))

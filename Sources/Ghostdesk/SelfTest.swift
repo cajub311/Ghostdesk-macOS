@@ -64,10 +64,27 @@ enum SelfTest {
         case "test-grid":
             let g = Peek.grid(Int(num("n")), in: NSSize(width: num("w"), height: num("h")), tile: NSSize(width: 342, height: 104))
             ok([g.across, g.down])
-        case "test-team": Team.start(r["ais"] as? [String] ?? [], text, in: r["cwd"] as? String ?? NSHomeDirectory()); ok()
+        case "test-team":
+            if let s = Team.testing(r, text) { ok(s) }
+            else { Team.start(r["ais"] as? [String] ?? [], text, in: r["cwd"] as? String ?? NSHomeDirectory()); ok() }
         case "test-gdesk": // run a gdesk add-on the way the menu does, and give back what it printed
-            AppDelegate.gdesk([text], title: nil, forFront: false) { ok($0) }
+            AppDelegate.gdesk(text.components(separatedBy: " "), title: nil, forFront: false) { ok($0) }
             return true
+        case "test-gdesk-fails": // the same for one that ends in an error message. A test copy writes that in its log
+            AppDelegate.gdesk(text.components(separatedBy: " "), title: "It failed", forFront: false) { _ in }
+            ok()
+        case "test-box": // "open" puts up a box like an error message, except that nobody can see it. "close" answers it
+            if text == "close" { NSApp.stopModal() }
+            if text == "open" {
+                AppDelegate.box {
+                    let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+                    p.isReleasedWhenClosed = false
+                    p.alphaValue = 0; p.ignoresMouseEvents = true
+                    NSApp.runModal(for: p)
+                    p.close()
+                }
+            }
+            ok(NSApp.modalWindow != nil)
         case "test-keys": Keys.test(r, reply)
         case "test-limits": // the Chat menu after the Limits add-on has answered with `text`
             guard let m = NSApp.mainMenu?.items.compactMap(\.submenu).first(where: { $0.title == "Chat" }) else { return false }
@@ -147,8 +164,8 @@ enum SelfTest {
 
         // Clicking from one window to another, as the windows hear about it
         case "test-front":
-            for w in Desk.shared.windows where w.isKey && w !== win { NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: w.window) }
-            if let win { win.window.orderBack(nil); NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: win.window) }
+            win?.window.orderBack(nil)
+            front(win)
             ok()
         case "test-ping": if let pane { Desk.shared.ping(pane); pane.status = pane.pinged ? "needs you" : ""; win?.refreshLabels() }; ok()
         case "test-label": if let pane { pane.status = text; pane.title = r["name"] as? String ?? pane.title; pane.task = r["task"] as? String ?? pane.task; win?.refreshLabels() }; ok()
@@ -158,6 +175,7 @@ enum SelfTest {
             ok(Alerts.shared.pretend)
 
         case "test-worked": pane?.began = Date() - Double(num("x")); ok() // as if it had been at it for x seconds
+        case "test-draft": pane?.term?.draft.age(num("x")); ok()
 
         case "test-launchers":
             var launchers = [String: String]()
@@ -218,12 +236,28 @@ enum SelfTest {
                 v.cacheDisplay(in: v.bounds, to: b)
                 ok(b.representation(using: .png, properties: [:]).map(WebPane.save) ?? ""); return true
             }
-            ok(["open": f.panel.isVisible, "names": f.names, "selected": f.selected?.id ?? ""])
+            ok(["open": f.panel.isVisible, "names": f.names, "ids": f.shownIDs, "selected": f.selected?.id ?? ""])
+        case "test-newer":
+            if let m = NSApp.mainMenu?.items.first?.submenu { Newer.shared.menuWillOpen(m) }
+            let titles = NSApp.mainMenu?.items.first?.submenu?.items.filter { !$0.isHidden && !$0.isSeparatorItem }.map(\.title) ?? []
+            let (head, info, buttons) = Newer.words()
+            if text == "cancel" { ok(["menu": titles, "ask": [head, info], "buttons": buttons]); return true }
+            if text == "choose" {
+                ok(["menu": titles, "ask": [head, info], "buttons": buttons])
+                DispatchQueue.main.async { Newer.shared.choose() }
+                return true
+            }
+            ok(["menu": titles, "ask": [head, info], "buttons": buttons, "newer": Newer.ready])
         default: return false
         }
         return true
     }
 
+    /// Tells the windows that `win` has the keyboard now. A test copy never really gets it.
+    static func front(_ win: ChatWindow?) {
+        for w in Desk.shared.windows where w.isKey && w !== win { NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: w.window) }
+        if let win { NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: win.window) }
+    }
     private static func box(_ r: NSRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map { Double($0) } }
     private static func state() -> [String: Any] {
         ["following": Desk.shared.watch != nil, "active": NSApp.isActive,
@@ -233,7 +267,10 @@ enum SelfTest {
              "panes": w.panes.map { p -> [String: Any] in
                  ["id": p.id, "kind": p.kind.rawValue, "status": p.status, "pinged": p.pinged, "unseen": p.unseen, "opener": p.opener ?? "", "cwd": p.cwd, "shown": !p.box.isHidden,
                   "typing": (w.window.firstResponder as? NSView)?.isDescendant(of: p.box) == true,
-                  "box": box(w.window.convertToScreen(p.box.convert(p.box.bounds, to: nil)))]
+                  "box": box(w.window.convertToScreen(p.box.convert(p.box.bounds, to: nil))),
+                  "next": Queue.shared.shown(p.id), "nextWhy": Queue.shared.why(p.id), "nextH": Double(Queue.shared.height(p)),
+                  "nextDrop": box(p.win?.window.convertToScreen(Queue.shared.dropFrame(p)) ?? .zero),
+                  "nextSend": box(p.win?.window.convertToScreen(Queue.shared.sendFrame(p)) ?? .zero)]
              }]
         }]
     }

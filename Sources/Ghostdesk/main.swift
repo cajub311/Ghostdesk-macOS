@@ -101,7 +101,7 @@ final class Finder: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTabl
         if section == 0 {
             Scan.shared.everyone { [self] l in
                 guard generation == ticket else { return }
-                let order = ["needs you", "failed", "interrupted", "failed, new", "interrupted, new", "done, new", "done", "working"]
+                let order = ["needs you", "failed", "interrupted", "failed, new", "interrupted, new", "paused", "done, new", "done", "working"]
                 func rank(_ c: Chat) -> Int { order.firstIndex(of: c.state) ?? order.count }
                 all = l.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
                 loading = false; filter()
@@ -167,6 +167,7 @@ final class Finder: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTabl
         panel.makeFirstResponder(field)
     }
     var names: [String] { shown.map(\.name) }
+    var shownIDs: [String] { shown.map(\.id) }
     func controlTextDidChange(_ n: Notification) { filter() }
     func control(_ c: NSControl, textView: NSTextView, doCommandBy s: Selector) -> Bool {
         let r = table.selectedRow
@@ -245,6 +246,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return p
         }
         Layout.restore(kept)
+        Made.awake() // before a new launch chat is made, so only chats that came back keep their lists
+        Queue.shared.start()
         if kept.isEmpty {
             Desk.shared.newChat()
             if !Desk.shared.quiet, !History.previous.isEmpty { Finder.shared.open(2) }
@@ -255,22 +258,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Desk.shared.windows.isEmpty { Desk.shared.newChat() }
         return true
     }
-    func applicationDidBecomeActive(_ n: Notification) { ghostty(true) }
+    func applicationDidBecomeActive(_ n: Notification) { ghostty(true); Newer.shared.look() }
     func applicationDidResignActive(_ n: Notification) { ghostty(false) }
     private func ghostty(_ on: Bool) { ghosttyFocus(on) }
-    func applicationWillTerminate(_ n: Notification) { History.save(); Layout.save() }
+    func applicationWillTerminate(_ n: Notification) { Newer.leaving = true; History.save(); Layout.save(); Made.keep() }
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
         let chats = Desk.shared.chats
-        let procs = Keep.on ? Proc.all() : [:]
         func starting(_ p: Pane) -> Bool { p.job || History.starting(p) }
-        let n = chats.filter { !$0.agent.isEmpty || starting($0) || (Keep.on && !Keep.idle($0.id, procs)) }.count
+        let n = Newer.working()
         // Empty shells are not worth keeping. Looked at again, because one can have started something while the question was up.
         func tidy() {
             guard Keep.on else { return }
             let now = Proc.all()
             for p in chats where p.agent.isEmpty && !starting(p) && Keep.idle(p.id, now) { Keep.stop(p.id) }
         }
-        guard n > 0, !Desk.hidden else { tidy(); return .terminateNow }
+        guard n > 0, !Desk.hidden, !Newer.restarting else { tidy(); return .terminateNow }
         let q = NSAlert()
         let s = n == 1 ? "" : "s"
         if Keep.on {
@@ -300,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let cc: NSEvent.ModifierFlags = [.control, .command]
         let app = sub("Ghostdesk")
+        Newer.shared.attach(app)
         item(app, "Ghostty Settings…", #selector(settings), ",")
         item(app, "Hide Ghostdesk", #selector(NSApplication.hide(_:)), "h", me: false)
         item(app, "Quit Ghostdesk", #selector(NSApplication.terminate(_:)), "q", me: false)
@@ -322,7 +325,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item(c, "Previous Chat", #selector(previous), "p", cc)
         item(c, "Peek at All Chats", #selector(peek), "o", cc)
         item(c, "Name This Chat…", #selector(nameChat))
+        item(c, "Open What It Made", #selector(openMade), "e", cc)
+        item(c, "Do This Next…", #selector(doThisNext))
         item(c, "Send Selection to a Chat…", #selector(handOff), "s", cc)
+        item(c, "Carry On With Another AI…", #selector(carryOn))
         c.addItem(.separator())
         item(c, "Close", #selector(closePane), "w")
         let e = sub("Edit") // the terminal ignores the first three; web pages and text boxes need them
@@ -383,7 +389,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func previous() { Recent.back() }
     @objc private func peek() { Peek.shared.open() }
     @objc private func nameChat() { Nickname.ask() }
+    @objc private func openMade() { Made.open() }
+    @objc private func doThisNext() { Queue.shared.ask() }
     @objc private func handOff() { Handoff.ask() }
+    @objc private func carryOn() { Story.ask() }
     @objc private func splitOff() { if let p = front?.focused { Desk.shared.popOut(p, focus: true) } }
     @objc private func spreadOut() { Desk.shared.spread() }
     @objc private func closePane() {
@@ -430,14 +439,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Runs a gdesk command and gives back what it printed. `title` heads the message if it fails, nil keeps quiet.
     /// It runs for the chat in front, unless it is the user's own: an AI may answer and close what it opened itself.
     static func gdesk(_ args: [String], title: String? = "That add-on did not open", forFront: Bool = true, _ done: @escaping (String) -> Void) {
-        let p = Process(), err = Pipe(), out = Pipe()
+        let p = Process()
         p.executableURL = URL(fileURLWithPath: project + "/gdesk")
         p.arguments = args
         p.environment = ProcessInfo.processInfo.environment.merging(["DESK_PANE": forFront ? Desk.shared.front?.focused.map { String($0.id) } ?? "" : ""]) { $1 }
-        p.standardError = err; p.standardOutput = out
         do {
-            try p.run()
-            PipeRead.both(p, out: out, err: err) { status, said, why in
+            try PipeRead.run(p) { status, said, why in
                 DispatchQueue.main.async {
                     if status == 0 { done(said) } else if let title { sorry(why, title: title) }
                 }
@@ -445,14 +452,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch { if let title { sorry(error.localizedDescription, title: title) } }
     }
     static func sorry(_ why: String, title: String = "That add-on did not open") {
-        if Desk.hidden { NSLog("%@: %@", title, why); return }
-        // Never run an alert inside a main-queue block. Like Quit, let other chats keep updating.
-        RunLoop.main.perform(inModes: [.common]) {
+        let why = ending(why)
+        box {
+            if Desk.hidden { NSLog("%@: %@", title, why); return }
             let a = NSAlert()
             a.messageText = title
             a.informativeText = why
             a.runModal()
         }
+    }
+    /// Shows a box. Never from inside a main-queue block: every chat and gdesk call would stop until the user answers.
+    /// It waits for an open box or menu to go first, so an error can't take the keys the user is typing there.
+    static func box(_ show: @escaping () -> Void) { RunLoop.main.perform(inModes: [.default], block: show) }
+    /// The last lines, where programs say what went wrong. A long message would push the OK button off the screen.
+    private static func ending(_ why: String) -> String {
+        let all = why.trimmingCharacters(in: .whitespacesAndNewlines)
+        let end = all.split(separator: "\n", omittingEmptySubsequences: false).suffix(12).joined(separator: "\n").suffix(700)
+        return end.count < all.count ? "…" + end : all
     }
     @objc private func changes() { show(.changes, cwd: front?.focused?.cwd) }
 }

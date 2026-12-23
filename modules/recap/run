@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 import argparse, json, os, subprocess, sys, time
-GDESK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../gdesk")
+HERE = os.path.dirname(os.path.realpath(__file__))
+GDESK = os.path.join(HERE, "../../gdesk")
+sys.path.insert(0, HERE)
+import away
 
 parser = argparse.ArgumentParser(prog="gdesk recap", description="Summarize open AI chats and recent edits.", allow_abbrev=False)
-parser.add_argument("--json", "--data", action="store_true", help="print the panel data as JSON")
+parser.add_argument("--json", action="store_true", help="print the recap as JSON")
+parser.add_argument("--data", action="store_true", help="print the panel data as JSON")
 parser.add_argument("--attention", action="store_true", help="only questions, failed turns and interruptions, skipping Git scans")
+parser.add_argument("--away", action="store_true", help="what happened while you were away, then every chat")
 args = parser.parse_args()
+args.json = args.json or args.data
 
 r = subprocess.run([GDESK, "who", "--json"], capture_output=True, text=True)
 if r.returncode:
@@ -50,14 +56,37 @@ for c in chats:
         edits.setdefault(key, {})[c["id"]] = f"{c['name']} #{c['id']}"
 shared = [{"path": tidy(path), "who": list(who.values())} for path, who in sorted(edits.items()) if len(who) > 1]
 
+brief = away.collect(chats) if (args.away or args.data) else None
 if args.json:
-    print(json.dumps({"at": time.strftime("%-I:%M %p"), "chats": out, "shared": shared}))
+    payload = {"at": time.strftime("%-I:%M %p"), "chats": out, "shared": shared}
+    if brief is not None:
+        payload["away"] = brief
+    print(json.dumps(payload))
 elif args.attention:
     if not out:
         print("No chats reported a question, failure or interruption.")
     for c in out:
         task = one_line(c["task"])[:100]
         print(f"{one_line(c['name'])}  [{c['status']}]  gdesk check {c['id']}" + ("  ·  " + task if task else ""))
+elif args.away:
+    away.show(brief)
+    print("All chats")
+    if not out:
+        print("No AI chats are open.")
+    else:
+        if shared:
+            print("More than one chat recently edited these files")
+            for item in shared:
+                print("  " + one_line(item["path"]) + "  ·  " + ", ".join(map(one_line, item["who"])))
+            print()
+        for c in out:
+            status = "done (estimated)" if c["status"] == "done" and c["matched"] is False else c["status"]
+            print(one_line(f"{c['name']}  [{c['id']}, {c['agent']}, {status}, in {c['in']}]"))
+            print("  on:    " + (one_line(c["task"]) or "it does not say"))
+            if c["files"]:
+                print("  files: " + ", ".join(map(one_line, c["files"])))
+            if c["unsaved"]:
+                print(f"  {c['unsaved']} files not saved to git in {one_line(c['folder'])}")
 elif not out:
     print("No AI chats are open.")
 else:

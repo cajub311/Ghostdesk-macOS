@@ -2,10 +2,10 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src file: 'unsafe-inline'">
 <style>
 body{margin:0;padding:22px;background:#14171c;color:#e6eaee;font:16px/1.45 -apple-system,sans-serif}
-h1{font-size:22px;margin:0 0 4px}p{margin:4px 0;overflow-wrap:anywhere}.dim{color:#9aa5af}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:18px;margin:22px 0 6px}p{margin:4px 0;overflow-wrap:anywhere}.dim{color:#9aa5af}
 article{border-left:4px solid #5b6570;background:#1d2127;border-radius:8px;padding:12px 16px;margin:14px 0}
 article.you{border-color:#ffb45c}article.failed,article.interrupted{border-color:#ff7a86}article.working{border-color:#5fb0ff}article.done{border-color:#5fdc8c}
-b{font-size:17px}code{font:14px ui-monospace,monospace;display:block;overflow-wrap:anywhere}
+b{font-size:17px;overflow-wrap:anywhere}code{font:14px ui-monospace,monospace;display:block;overflow-wrap:anywhere}
 </style>
 <h1>Recap</h1><div id="out"></div>
 <script src="data.js"></script>
@@ -16,6 +16,19 @@ const out = document.getElementById('out'), d = window.DATA;
 if (!d) add(out, 'p', window.ERROR || 'No data yet. Open this panel from the Show menu or with: gdesk panel recap');
 else {
   add(out, 'p', 'At ' + d.at + '. Open Recap again for fresh news.', 'dim');
+  add(out, 'p', 'To open a chat: press ⌘Y, or Find (⌃⌘F) then its number, or gdesk show and the number.', 'dim');
+  const away = d.away || {};
+  for (const [title, key, cls] of [['Waiting on you', 'waiting', 'you'], ['Stopped early', 'stopped', 'failed'], ['Finished', 'finished', 'done'], ['Still working', 'working', 'working']]) {
+    const rows = away[key] || [];
+    if (!rows.length) continue;
+    add(out, 'h2', title);
+    for (const c of rows) {
+      const a = add(out, 'article', '', c.status === 'interrupted' ? 'interrupted' : cls);
+      add(a, 'b', c.name + (c.color ? ' · ' + c.color : '') + ' · #' + c.id);
+      if (c.text) add(a, 'p', c.text);
+    }
+  }
+  add(out, 'h2', 'All chats');
   if (!d.chats.length) add(out, 'p', 'No AI chats are open.');
   if (d.shared?.length) {
     const box = add(out, 'article', '', 'you');

@@ -5,9 +5,12 @@ import SQLite3
 /// What one chat's own log says: the last request, files touched lately, the last reply and whether it is busy.
 struct Log {
     var own = "", helping = "", tail = "", model: String?
-    var status: String?        // working, needs you, done, failed, interrupted, or nil when unknown
+    var status: String?        // working, needs you, done, failed, interrupted, paused, or nil when unknown
+    var until = "", reason = ""
     var touched: [String] = []
     var lastTool = ""
+    var asked: Date?, ended: Date? // when the last turn began and ended, by the log's own clock
+    var hold = false           // a rate_limit with no pause line after it yet
 
     var task: String { Scan.short(own.isEmpty ? helping : own) }
     var files: [String] {
@@ -27,7 +30,12 @@ struct Log {
 
     /// One line of a log. Each AI writes its own format; the file's name says whose it is.
     mutating func add(_ j: [String: Any], _ path: String) {
-        let type = j["type"] as? String ?? ""
+        let type = j["type"] as? String ?? "", before = status
+        defer {
+            if status != before {
+                if status == "working" { asked = Self.time(j) } else if ["done", "failed", "interrupted"].contains(status) { ended = Self.time(j) }
+            }
+        }
         func texts(_ v: Any?) -> String {
             v as? String ?? (v as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
         }
@@ -49,7 +57,9 @@ struct Log {
             switch type {
             case "turn_started", "permission_resolved": status = "working"
             case "permission_requested": status = "needs you"
-            case "turn_ended": status = "done"
+            case "turn_ended":
+                status = j["outcome"] as? String == "error" ? "failed" : "done"
+                if status == "failed" { reason = texts(j["message"] ?? j["error"]) }
             default: break
             }
         } else if path.hasSuffix("/transcript.jsonl") { // Antigravity
@@ -94,15 +104,60 @@ struct Log {
             // a text-only reply is the finished answer.
             if usedTool { status = "working" }
             else if !t.isEmpty { status = "done" }
-        } else { // Claude
-            if let p = j["lastPrompt"] as? String { asked(p); return }
-            guard type == "assistant", j["isSidechain"] as? Bool != true, let m = j["message"] as? [String: Any] else { return }
-            if let v = m["model"] as? String, v.hasPrefix("claude-") { model = v }
-            for c in m["content"] as? [[String: Any]] ?? [] {
-                if let t = c["text"] as? String { tail = t }
-                if ["Edit", "Write", "NotebookEdit"].contains(c["name"] as? String ?? ""),
-                   let f = (c["input"] as? [String: Any])?["file_path"] as? String { touched.append(f) }
+        } else { claude(j, type, texts) }
+    }
+
+    /// Text of a Claude system or assistant line, from the places those logs use.
+    private func said(_ j: [String: Any], _ texts: (Any?) -> String) -> String {
+        if let s = j["content"] as? String { return s }
+        if let s = j["message"] as? String { return s }
+        if let m = j["message"] as? [String: Any] { return texts(m["content"]) }
+        return texts(j["content"])
+    }
+
+    private static let clock: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()
+    private static func time(_ j: [String: Any]) -> Date? { (j["timestamp"] as? String).flatMap(clock.date) }
+    /// How long it has been in this status is only known when both ends of the turn are in order.
+    func since(_ status: String) -> Date? {
+        switch status {
+        case "working": return (asked ?? .distantPast) >= (ended ?? .distantPast) ? asked : nil
+        case "done", "failed", "interrupted": return (ended ?? .distantPast) >= (asked ?? .distantPast) ? ended : nil
+        default: return nil
+        }
+    }
+
+    private mutating func claude(_ j: [String: Any], _ type: String, _ texts: (Any?) -> String) {
+        if j["isSidechain"] as? Bool != true, j["isMeta"] as? Bool != true, let m = j["message"] as? [String: Any] {
+            // What a tool gave back is also a "user" line, but not a new turn.
+            if type == "user", m["content"] is String || (m["content"] as? [[String: Any]])?.contains(where: { $0["type"] as? String == "text" }) == true { asked = Self.time(j) }
+            if type == "assistant", m["stop_reason"] as? String == "end_turn" { ended = Self.time(j) }
+        }
+        if type == "user" { hold = false; if status == "paused" || status == "failed" { status = nil; reason = ""; until = "" } } // the user wrote again: the old pause or error is over
+        if hold, type != "system" { status = "failed"; hold = false }
+        if let p = j["lastPrompt"] as? String { asked(p); return }
+        let line = said(j, texts).trimmingCharacters(in: .whitespacesAndNewlines)
+        if type == "system" {
+            if line.hasPrefix("Usage limit reached · set to continue automatically") || line.hasPrefix("Goal paused · usage limit reached") {
+                status = "paused"; hold = false; reason = line
+                if let r = line.range(of: "automatically at ") {
+                    until = String(line[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+                }
+            } else if line.hasPrefix("Automatic continue stopped") {
+                status = "failed"; hold = false; reason = line; until = ""
+            } else if line.hasPrefix("Usage limit reset") {
+                status = nil; hold = false; reason = ""; until = ""
             }
+            return
+        }
+        guard type == "assistant", j["isSidechain"] as? Bool != true, let m = j["message"] as? [String: Any] else { return }
+        if j["error"] as? String == "rate_limit" { hold = true; reason = line.isEmpty ? "rate_limit" : line; return }
+        if j["isApiErrorMessage"] as? Bool == true { return }
+        status = nil; hold = false; reason = ""; until = ""
+        if let v = m["model"] as? String, v.hasPrefix("claude-") { model = v }
+        for c in m["content"] as? [[String: Any]] ?? [] {
+            if let t = c["text"] as? String { tail = t }
+            if ["Edit", "Write", "NotebookEdit"].contains(c["name"] as? String ?? ""),
+               let f = (c["input"] as? [String: Any])?["file_path"] as? String { touched.append(f) }
         }
     }
 
@@ -110,7 +165,14 @@ struct Log {
         let item = p["item"] as? [String: Any] ?? [:]
         switch p["type"] as? String ?? "" {
         case "task_started": status = "working"
-        case "task_complete", "turn_aborted": status = "done"
+        case "task_complete":
+            if let err = p["error"], !(err is NSNull) {
+                status = "failed"
+                if let e = err as? [String: Any] { reason = e["message"] as? String ?? e["type"] as? String ?? "" }
+                else { reason = err as? String ?? p["message"] as? String ?? "" }
+                if reason.isEmpty { reason = p["message"] as? String ?? p["last_agent_message"] as? String ?? "" }
+            } else { status = "done"; reason = "" }
+        case "turn_aborted": status = "done"
         case "user_message": asked(p["message"] as? String ?? "") // older versions
         case "agent_message": tail = p["message"] as? String ?? tail
         case "message" where type == "response_item":
@@ -149,8 +211,11 @@ final class Logs {
             }
         }
         var log = open[path]?.log ?? Log()
+        if log.hold { log.status = "failed"; log.hold = false }
         if path.hasSuffix("/chat_history.jsonl") {
-            log.status = read((path as NSString).deletingLastPathComponent + "/events.jsonl").status
+            let ev = read((path as NSString).deletingLastPathComponent + "/events.jsonl")
+            log.status = ev.status
+            if !ev.reason.isEmpty { log.reason = ev.reason }
         }
         return log
     }

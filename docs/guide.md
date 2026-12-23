@@ -5,7 +5,9 @@
 | Keys | What happens |
 |---|---|
 | Drag a window over another and hold still until it glows, then let go | They join into one window. Lined-up title bars join at once. A quick drop just overlaps |
-| ⌃⌘A | Ask several AIs the same question. Each gets its own chat, side by side in one new window |
+| Hold ⌃⌘ | See every shortcut. Let go and the list is gone. Help → Keyboard Shortcuts keeps it open |
+| ⌃⌘A | Ask several AIs the same question. Each gets its own chat, side by side in one new window. Tick the box to give each its own copy of a git project |
+| ⌃⌘E | Open the newest page, picture, game or file the chat in front made |
 | ⌃⌘F | Find a chat. Try `#7` for an exact open number. Tab and Shift-Tab step through Open, Saved, Last Quit, Pinned and Closed |
 | ⌘D in Find | Pin or unpin the selected conversation. Return jumps to an open chat or resumes a saved one |
 | ⇧⌘T | Reopen the most recently closed AI chat |
@@ -14,6 +16,8 @@
 | ⌃⌘P | Back to the previous chat |
 | ⌃⌘Z | Undo the last join |
 | ⌃⌘S | Send the selected text to another chat (you see it first) |
+| Chat → Do This Next… | Leave a job for a busy chat. It is sent when that chat finishes well |
+| Chat → Carry On With Another AI… | Hand this chat's job to another AI, which opens beside it. You see the handover first |
 | Chat → Copy Last AI Reply | Copy the last completed reply from the current chat without its progress display |
 | ⌘Y | Jump to the next chat that needs you, then to ones that finished while you were not looking (marked “new”). If there are none, open Find |
 | Show → Search Open Chats | Search recent text in open AI chats. Choose it again to refresh |
@@ -36,6 +40,11 @@ gdesk me                        my chat number, with --json for details
 gdesk who                       every AI chat, what it is doing and its files
 gdesk doctor                    check the app, installed AI commands and session matches
 gdesk tell blue "I'm done"      message another chat
+gdesk next 3 "add the sound"    hold a job until chat 3 finishes. gdesk next 3 lists them, --drop N removes one
+gdesk carry 3 codex             hand chat 3's job to another AI, in the same folder. Add --show to only see the handover
+gdesk made game.html            say what you made, so ⌃⌘E opens it. Without a path it lists the last 10
+gdesk keys                      every shortcut in the menus
+gdesk about                     which build is running, and if a newer one is installed
 gdesk page errors               what broke on the page in your browser since it loaded
 gdesk new claude,codex "question"    ask both, side by side in one window. The question can be long
 gdesk new claude,codex "fix the menu" --copy menu    the same, but each changes its own copy. If one can't be made, none are
@@ -45,10 +54,12 @@ gdesk spread                    put all open windows on this screen in an even g
 gdesk recap                     tasks and recent edits shared across chats
 gdesk limits                    how much of each AI is used up (needs the ghostdesk-limits command)
 gdesk recap --attention         questions, failed turns and interruptions
+gdesk recap --away              what happened while you were away: questions first, then finished answers
 gdesk files --shared            recently edited paths reported by more than one chat
 gdesk watch 3 8                 first change to status, task or files in either chat
 gdesk replies 3 8 --json        collect completed answers in order and report other states
 gdesk search "menu fix" --context 2    matches with two lines on either side
+gdesk search --past "menu fix"  the words in saved conversations from the last 30 days
 gdesk history "menu fix"        saved conversations by title, request or folder
 gdesk history --last            saved conversations open when you last quit
 gdesk pin 3                     keep this conversation in Pinned. Also accepts a saved ID
@@ -92,13 +103,17 @@ Run `gdesk watch 3 8 --until done --until "needs you"` to get the first matching
 distinct numbers. A failed or missing chat gets its own row. Nothing is forwarded to another chat.
 An AI can't answer a question in a chat it did not open, or press keys in or close one that is busy or asking. It may add
 `--asked` only if you told it to. If a question comes up while a message is going in, Ghostdesk types the message but does not
-press Return, so the message can't answer it.
+press Return, so the message can't answer it. If you have typed something in a chat and not sent it, messages from other chats
+wait until you send or clear it.
 The [watch](../modules/watch/README.md), [file lookup](../modules/files/README.md) and
 [diagnostic](../modules/doctor/README.md) commands also support `--json`.
 
 When a chat you are not looking at needs you or fails, a Mac notification says so and shows its question. Click it to go
 there. You also get one when a chat worked for 10 minutes or more and finished while you were in another app. Chats that an
 AI opened leave that to the AI.
+
+The title says how long a chat has been working or done, such as “done 4m”. A chat that hit its usage limit says **paused**
+and until when, if its log says so. `gdesk wait` keeps waiting for it.
 
 **If a chat looks stuck**, run `gdesk check 3` with its number from `gdesk who`. Cursor can be waiting for
 confirmation, even if the question has scrolled away. OpenCode shows failed and interrupted turns separately.
@@ -114,6 +129,9 @@ with nothing running do not come back.
 Closing a chat (⌘W) ends it. Ghostdesk asks first if something is still running in it. A restart of the Mac or a power cut
 ends them all. Then **Find → Last Quit** offers the conversations, and **Reopen All** resumes every one. Ghostdesk keeps the session IDs on this Mac. It reads the history that Claude, Codex, Grok,
 Antigravity, Cursor and OpenCode already save. A missing folder or a chat without a readable history can prevent reopening.
+
+**When a newer Ghostdesk is installed**, the Ghostdesk menu shows **Newer Version Ready: Restart Ghostdesk…**. If a restart would
+end chats, it says how many and asks first.
 
 **Only one Ghostdesk can use a folder** (normally ~/Library/Application Support/Ghostdesk). A second one closes itself and
 brings the first one forward.

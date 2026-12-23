@@ -19,6 +19,8 @@ final class TermView: NSView, NSTextInputClient {
     private let cwd: String
     private var marked = ""
     private var typed: [String]?
+    var draft = Draft()
+    private var byGdesk = false // a key that gdesk presses, not the user
     private var cursor = NSCursor.iBeam
     private var hint: LinkHint?
     var linkPreview: String? { hint?.stringValue }
@@ -262,6 +264,8 @@ final class TermView: NSView, NSTextInputClient {
             with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window?.windowNumber ?? 0, context: nil, characters: chars,
             charactersIgnoringModifiers: plain, isARepeat: false, keyCode: code) else { return false }
+        byGdesk = true
+        defer { byGdesk = false }
         if !flags.contains(.command) || !performKeyEquivalent(with: e) { keyDown(with: e) }
         send(key(e, GHOSTTY_ACTION_RELEASE), nil)
         return true
@@ -286,7 +290,7 @@ final class TermView: NSView, NSTextInputClient {
     }
 
     @objc func copy(_ sender: Any?) { action("copy_to_clipboard") }
-    @objc func paste(_ sender: Any?) { action("paste_from_clipboard") }
+    @objc func paste(_ sender: Any?) { if !byGdesk { draft.add(Engine.clipboard.string(forType: .string) ?? " ") }; action("paste_from_clipboard") }
     @objc override func selectAll(_ sender: Any?) { action("select_all") }
 
     /// Called only when Ghostty requests permission for a program's clipboard write.
@@ -428,6 +432,7 @@ final class TermView: NSView, NSTextInputClient {
 
     override func keyDown(with e: NSEvent) {
         guard let surface else { return }
+        if !byGdesk { draft.key(e) { [self] in pane.map(Scan.shared.isAsking) == true } }
         let action = e.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS
         let engineMods = ghostty_surface_key_translation_mods(surface, Self.mods(e.modifierFlags)).rawValue
         var flags = e.modifierFlags
@@ -487,6 +492,7 @@ final class TermView: NSView, NSTextInputClient {
         let t = (string as? NSAttributedString)?.string ?? string as? String ?? ""
         marked = ""
         if typed != nil { typed!.append(t); return }
+        draft.add(t)
         syncPreedit(clear: true) // dictation and emoji picker arrive outside a key press
         var k = ghostty_input_key_s()
         k.action = GHOSTTY_ACTION_PRESS
@@ -609,7 +615,7 @@ final class TermView: NSView, NSTextInputClient {
     override func performDragOperation(_ s: NSDraggingInfo) -> Bool { drop(s.draggingPasteboard) }
     func drop(_ b: NSPasteboard) -> Bool {
         guard let t = Self.text(from: b) else { return false }
-        if t.contains("\n") { ask("Drop this text? It could run commands.", t, "Drop") { [weak self] in self?.paste(t) } } else { paste(t) }
+        if t.contains("\n") { ask("Drop this text? It could run commands.", t, "Drop") { [weak self] in self?.paste(t); self?.draft.add(t) } } else { paste(t); draft.add(t) }
         return true
     }
 }

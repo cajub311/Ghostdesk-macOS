@@ -16,6 +16,10 @@ def recap(chats, *flags):
         if cmd[0] == "git":
             assert "--attention" not in flags
             return Mock(returncode=0, stdout=" M src/a\n")
+        if cmd[1:] == ["who", "--json"]:
+            return Mock(returncode=0, stdout=json.dumps(chats))
+        if len(cmd) > 1 and cmd[1] in ("check", "read", "reply", "replies"):
+            return Mock(returncode=1, stdout="", stderr="")
         assert cmd[1:] == ["who", "--json"]
         return Mock(returncode=0, stdout=json.dumps(chats))
 

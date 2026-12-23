@@ -23,7 +23,8 @@ final class Pane {
     var agent = ""        // "Claude", "Codex", … or "" for a plain shell
     var task = ""         // what it is working on
     var files: [String] = []
-    var status = ""       // working, done, needs you, or ""
+    var status = ""       // working, done, needs you, paused, failed, interrupted, or ""
+    var until = ""        // when a paused chat is set to continue
     var note: String?     // set by the AI itself: gdesk doing "…"
     var pinged = false    // rang the bell since the user last looked
     var unseen = false    // finished since the user last looked
@@ -31,6 +32,8 @@ final class Pane {
     var opener: String?   // the AI that opened it, which may answer and close it. Nil when the user did
     var job = false       // started with a job it has not begun yet
     var began: Date?      // when it started working on what it is doing now
+    var since: Date?      // when its status began. Nil when that is not known
+    var drawn = ""        // the status as last written in its window
     var screenHash = 0
     var screenChanged = Date.distantPast
 
@@ -51,7 +54,12 @@ final class Pane {
     /// The user has it in front of them right now.
     var isWatched: Bool { win?.isKey == true && win?.focused === self }
     var warning: String { shared.isEmpty ? "" : "⚠ also being changed elsewhere: " + shared }
-    var statusText: String { unseen ? status + ", new" : status }
+    var isBusy: Bool { status == "working" || status == "paused" }
+    var statusText: String {
+        if status == "paused" { return until.isEmpty ? "paused" : "paused until " + until }
+        let m = since.map { Int(Date().timeIntervalSince($0) / 60) } ?? 0
+        return status + (unseen ? ", new" : "") + (status.isEmpty || m < 1 ? "" : m < 60 ? " \(m)m" : " \(m / 60)h \(m % 60)m")
+    }
     var label: String { [name, statusText, warning].filter { !$0.isEmpty }.joined(separator: "  ·  ") }
 
     func close() {
@@ -60,6 +68,7 @@ final class Pane {
         if kind == .chat { Keep.stop(id) }
         web?.stop()
         Alerts.shared.clear(id, ended: true)
+        if opener != nil { Owners.handOver(self) }
         win?.remove(self)
     }
 
@@ -166,8 +175,10 @@ final class PaneBox: NSView {
         let h = showsBar ? Self.bar : 0
         header.isHidden = !showsBar
         header.frame = NSRect(x: 0, y: bounds.height - Self.bar, width: bounds.width, height: Self.bar)
-        let r = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - h))
+        let n = Queue.shared.height(pane)
+        let r = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - h - n))
         if pane.content.frame != r { pane.content.frame = r }
+        Queue.shared.place(pane, in: NSRect(x: 0, y: r.maxY, width: bounds.width, height: n))
         pane.placeSearch(in: r)
     }
 
@@ -217,7 +228,7 @@ final class PaneHeader: NSView {
         label.stringValue = pane.shared.isEmpty ? pane.name : "⚠ \(pane.name) · \(pane.shared)"
         label.toolTip = pane.label
         status.stringValue = pane.status.isEmpty ? "" : "● " + pane.statusText
-        status.textColor = ["working": NSColor.systemYellow, "done": .systemGreen, "failed": .systemRed, "interrupted": .systemOrange, "needs you": .systemRed.blended(withFraction: 0.35, of: .white)!][pane.status] ?? .white
+        status.textColor = ["working": NSColor.systemYellow, "done": .systemGreen, "failed": .systemRed, "interrupted": .systemOrange, "paused": .systemOrange, "needs you": .systemRed.blended(withFraction: 0.35, of: .white)!][pane.status] ?? .white
         needsLayout = true
         label.textColor = NSColor(white: 1, alpha: focused ? 1 : 0.72)
         layer?.backgroundColor = pane.color.bright(focused ? 0.34 : 0.14).cgColor

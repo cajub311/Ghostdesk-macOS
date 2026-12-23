@@ -55,15 +55,19 @@ final class Server {
         let reply: Reply = { r in // always called on the main thread
             if answered { return }
             answered = true
-            let safe = Self.jsonReady(r) // anything else would end the app, and `try?` can't stop that
-            let out = ((JSONSerialization.isValidJSONObject(safe) ? try? JSONSerialization.data(withJSONObject: safe) : nil) ?? Data("{\"error\":\"unreadable reply\"}".utf8)) + [10]
-            Thread.detachNewThread {
+            let sender = Thread { // so a huge answer doesn't hold up typing
+                var left = 2_000_000
+                let safe = Self.jsonReady(r, &left) // anything else would end the app, and `try?` can't stop that
+                let out = (left < 0 ? Data("{\"error\":\"That answer is too big. Ask for a smaller part of it.\"}".utf8)
+                    : (JSONSerialization.isValidJSONObject(safe) ? try? JSONSerialization.data(withJSONObject: safe) : nil) ?? Data("{\"error\":\"unreadable reply\"}".utf8)) + [10]
                 out.withUnsafeBytes { p in
                     var i = 0
                     while i < p.count { let n = write(c, p.baseAddress! + i, p.count - i); if n <= 0 { break }; i += n }
                 }
                 close(c)
             }
+            sender.stackSize = 64 << 20 // letting go of a list 20,000 deep needs more than the usual half MB
+            sender.start()
         }
         guard let req = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             DispatchQueue.main.async { reply(["error": "That was not a complete request."]) }
@@ -129,11 +133,12 @@ final class Server {
 
     /// Types text into a chat and presses Return. Works here and in regular Ghostty.
     /// `ready` can stop it at the last moment, with a reason. `late` can still stop the Return once the text is in.
-    private func deliver(_ text: String, _ p: Pane?, _ c: Chat, enter: Bool, ready: (() -> String?)? = nil, late: (() -> String?)? = nil, _ done: @escaping (String?) -> Void) {
+    private func deliver(_ text: String, _ p: Pane?, _ c: Chat, enter: Bool, ready: (() -> String?)? = nil, late: ((Chat, Typed) -> String?)? = nil, _ done: @escaping (String?) -> Void) {
         let text = Self.clean(text)
         // Give the AI's input box a moment to take the paste before Return. Long ones need longer.
         let pause = 0.25 + min(1.5, Double(text.utf8.count) / 20_000)
-        inTurn(c.id) { free in
+        let typedOnly = " The text is typed there, but Return was not pressed."
+        inTurn(c.id) { [self] free in
             let end = { (e: String?) in done(e); DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: free) }
             func running() -> Bool {
                 guard ready != nil else { return true }
@@ -143,35 +148,46 @@ final class Server {
             guard running() else { end("That AI has stopped."); return }
             if let p {
                 guard let t = p.term, t.surface != nil else { end("That chat has closed."); return }
+                let before = t.live
                 t.paste(text)
                 DispatchQueue.main.asyncAfter(deadline: .now() + pause) {
                     guard t.surface != nil, running() else { end("That chat has closed."); return }
                     // A question can come up while the text goes in, and Return would answer it.
-                    // Text that looks like a question itself can't be told from one on the screen.
-                    if enter, !Scan.looksLikeQuestion(text), let no = late?() { end(no + " The text is typed there, but Return was not pressed."); return }
+                    if enter, let no = late?(c, Typed(text: text, before: before)) { end(no + typedOnly); return }
                     if enter { _ = t.press("enter") }
                     Scan.shared.sent(to: c.id); end(nil)
                 }
             } else if let g = c.ghosttyId {
-                let body = "input text (item 2 of argv) to t" + (enter ? "\ndelay \(pause)\nsend key \"enter\" to t" : "")
-                Scan.shared.ghostty(body, [g, text]) {
-                    if $0 { Scan.shared.sent(to: c.id) }
-                    end($0 ? nil : Self.noGhostty)
+                func finish(_ ok: Bool) {
+                    if ok { Scan.shared.sent(to: c.id) }
+                    end(ok ? nil : Self.noGhostty)
+                }
+                Scan.shared.ghostty("input text (item 2 of argv) to t", [g, text]) { ok in
+                    guard ok, enter else { finish(ok); return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + pause) { [self] in
+                        // Its screen can't be read, so ask again how that chat is doing.
+                        resolve(c.id) { _, now, _ in
+                            guard running() else { end("That AI has stopped."); return }
+                            if let no = late?(now ?? c, Typed(text: text)) { end(no + typedOnly); return }
+                            Scan.shared.ghostty("send key \"enter\" to t", [g], finish)
+                        }
+                    }
                 }
             } else if c.place == "Ghostty" { end(Self.noGhostty) } else { end("That chat is in \(c.place), so it can be read but not typed into.") }
         }
     }
 
-    /// Something the user sends, such as their drawing.
-    func deliver(_ text: String, to: String, _ done: @escaping (String?) -> Void) {
+    /// Something the user sends, such as their drawing. It may go along with what the user has half typed, unless it must go `alone`.
+    func deliver(_ text: String, to: String, alone: Bool = false, _ done: @escaping (String?) -> Void) {
         resolve(to) { [self] p, c, err in
             guard let c else { done(err ?? "That is not a chat."); return }
-            deliver(Scan.fit(text, c.agent), p, c, enter: true, ready: { Self.held(p, c) }, late: { Self.held(p, c) }, done)
+            deliver(Scan.fit(text, c.agent), p, c, enter: true, ready: { Self.held(p, c, alone: alone) }, late: { Self.held(p, $0, $1, alone: alone) }, done)
         }
     }
-    private static func held(_ p: Pane?, _ c: Chat) -> String? {
+    private static func held(_ p: Pane?, _ c: Chat, _ typed: Typed? = nil, alone: Bool = true) -> String? {
         if c.agent == "shell" { return "No AI is running in that terminal." }
-        guard waiting(p, c) else { return nil }
+        if alone, let no = Draft.blocks(p) { return no }
+        guard typed?.hides(p, c) ?? waiting(p, c) else { return nil }
         return "\(c.name) is waiting for the user to answer a question, and a message now could answer it by accident. Try again later."
     }
     private static func waiting(_ p: Pane?, _ c: Chat) -> Bool { c.status == "needs you" || p.map(Scan.shared.isAsking) == true }
@@ -179,9 +195,13 @@ final class Server {
     /// An AI runs the chats it opened itself. A question or unfinished work in any other chat is the user's.
     /// `ai` holds every name that AI goes by. It is empty when the user asks.
     private static func notYours(_ ai: [String], _ p: Pane?, _ c: Chat, closing: Bool) -> String? {
-        guard !ai.isEmpty, c.agent != "shell", !ai.contains(c.id), p?.opener.map(ai.contains) != true else { return nil }
+        guard !ai.isEmpty, !ai.contains(c.id), p?.opener.map(ai.contains) != true else { return nil }
+        if c.agent == "shell" {
+            guard closing, let p, Owners.busy(p) else { return nil }
+            return "\(c.name) \(p.status == "needs you" ? "needs the user" : "is still working"), and you did not open it. Only if the user told you to: add --asked."
+        }
         let asks = waiting(p, c)
-        guard asks || (closing && c.status == "working") else { return nil }
+        guard asks || (closing && (c.status == "working" || c.status == "paused")) else { return nil }
         return "\(c.name) is \(asks ? "waiting for the user to answer a question" : "still working"), and you did not open it. Only if the user told you to: add --asked."
     }
 
@@ -189,7 +209,7 @@ final class Server {
     private var recent: [String: [Date]] = [:]
 
     /// One AI writes to another. Says who it is from, and never answers a question meant for the user.
-    private func tell(_ text: String, to: String, from: Chat?, name: String, _ done: @escaping (String?, String) -> Void) {
+    func tell(_ text: String, to: String, from: Chat?, name: String, _ done: @escaping (String?, String) -> Void) {
         resolve(to, for: from?.id) { [self] p, c, err in
             guard let c else { done(err ?? "That is not a chat.", ""); return }
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { done("The message is empty.", ""); return }
@@ -201,22 +221,28 @@ final class Server {
             if recent[pair]!.count > 20 { done("20 messages to \(c.name) in 10 minutes. Stop and check with the user first.", ""); return }
             var head = from.map { "\($0.name), chat \($0.id)" } ?? name
             if let from, greeted.insert(pair).inserted { head += ". Only if it asks something, answer once with: gdesk tell \(from.id) \"...\"" }
-            deliver(Scan.fit("[From \(head)] " + text, c.agent), p, c, enter: true, ready: { Self.held(p, c) }, late: { Self.held(p, c) }) { done($0, c.name) }
+            deliver(Scan.fit("[From \(head)] " + text, c.agent), p, c, enter: true, ready: { Self.held(p, c) }, late: { Self.held(p, $0, $1) }) { done($0, c.name) }
         }
     }
 
     // MARK: Commands
 
     private func web(_ kind: Pane.Kind, _ from: Pane?, cwd: String? = nil, fresh: Bool = false, owner: String = "") -> Pane {
+        let mine = from?.win?.panes.first { $0.kind == kind }, all = Desk.shared.panes.filter { $0.kind == kind }
         let old: Pane?
-        if kind == .browser { old = WebPane.browser(for: owner) }
-        else if kind == .canvas, let win = from?.win { old = win.panes.first { $0.kind == .canvas } }
-        else { old = from?.win?.panes.first { $0.kind == kind } ?? Desk.shared.panes.last { $0.kind == kind } }
+        switch kind {
+        case .browser: old = WebPane.browser(for: owner)
+        // One that shows this folder already, or else the one this chat opened. Never another chat's.
+        case .changes: old = all.last { $0.cwd == cwd } ?? all.last { $0.opener == owner }
+        case .canvas where from?.win != nil: old = mine
+        default: old = mine ?? all.last
+        }
         if !fresh, let p = old {
             if let cwd, p.cwd != cwd { p.cwd = cwd; p.web?.loadChanges() }
             return p
         }
         let p = WebPane.make(kind, cwd: cwd, owner: owner)
+        if kind == .changes { p.opener = owner }
         // Opens beside whoever asked, without stealing the keyboard.
         if !fresh, let from, let win = from.win, kind == .browser || kind == .canvas {
             win.addPreview(p, beside: from)
@@ -231,7 +257,7 @@ final class Server {
         let session = r["session"] as? String ?? ""
         let owner = me?.id ?? (session.isEmpty ? terminal : "external:" + session)
         // The AI that is asking: by its chat, and by its conversation in case the chat can't be found.
-        let ai = [me.flatMap { $0.agent == "shell" ? nil : $0.id }, session.isEmpty ? nil : "external:" + session].compactMap { $0 }
+        let ai = Owners.ai(me, from, session: session)
         func fail(_ s: String) { reply(["error": s]) }
         func pane(_ f: @escaping (Pane) -> Void) {
             resolve(to, for: me?.id) { p, _, e in if let p { f(p) } else { fail(e ?? "That chat is not in Ghostdesk.") } }
@@ -257,7 +283,7 @@ final class Server {
         case "history", "resume", "pin", "unpin", "reopen": History.handle(r, reply)
         case "about":
             reply(["ok": ["commit": built["GhostdeskCommit"] ?? "", "edits": built["GhostdeskEdits"] ?? "",
-                          "project": built["GhostdeskProject"] ?? "", "pid": Int(getpid())] as [String: Any]])
+                          "project": built["GhostdeskProject"] ?? "", "pid": Int(getpid()), "newer": Newer.ready] as [String: Any]])
         case "me":
             guard let me else { fail("Could not identify the calling chat. Run gdesk who."); return }
             reply(["ok": me.dict])
@@ -311,17 +337,19 @@ final class Server {
             }
         case "tell":
             tell(text, to: to, from: me, name: r["name"] as? String ?? "another chat") { e, who in e.map(fail) ?? reply(["ok": "sent to \(who)"]) }
+        case "next":
+            Queue.shared.handle(r, me, reply)
         case "send":
             hands { p, c, stop in
                 guard let c else { fail("That is not a chat."); return }
-                self.deliver(text, p, c, enter: r["enter"] as? Bool ?? true, late: stop) { $0.map(fail) ?? reply(["ok": "sent"]) }
+                self.deliver(text, p, c, enter: r["enter"] as? Bool ?? true, late: { _, _ in stop() }) { $0.map(fail) ?? reply(["ok": "sent"]) }
             }
         case "find": resolve(to, for: me?.id, fuzzy: true) { _, c, e in c.map { reply(["ok": $0.dict]) } ?? fail(e ?? "That is not a chat.") }
         case "pull":
             resolve(to, for: me?.id) { p, c, e in
                 guard let c, p == nil else { fail(e ?? "That chat is already in Ghostdesk."); return }
                 if c.agent == "shell" { fail("No AI is running there."); return }
-                if c.status == "working", r["show"] as? Bool != true { fail("\(c.name) is still working. Pull it when it is done: gdesk wait \(c.id)"); return }
+                if c.status == "working" || c.status == "paused", r["show"] as? Bool != true { fail("\(c.name) is still working. Pull it when it is done: gdesk wait \(c.id)"); return }
                 Scan.shared.copy(of: c) { run, folder, why in
                     guard let run else { fail(why); return }
                     if r["show"] as? Bool == true { reply(["ok": "cd \(Scan.quote(folder)) && \(run)"]); return }
@@ -342,7 +370,7 @@ final class Server {
             let p = Desk.shared.terminal(input: run.map { $0 + "\n" }, cwd: r["cwd"] as? String)
             p.opener = ai.first
             p.job = r["job"] as? Bool == true
-            if r["join"] as? Bool == true, let w = from?.win { w.add(p, beside: from); w.makeRoom() }
+            if r["join"] as? Bool == true, let w = from?.win { Desk.shared.keepingKeyboard { w.add(p, beside: from); w.makeRoom() } }
             else { Desk.shared.open(p, near: from?.win, tabOf: r["tab"] as? Bool == true ? from?.win : nil, focus: false) }
             reply(["ok": String(p.id)])
         case "join":
@@ -350,6 +378,9 @@ final class Server {
                 self.resolve(text) { q, _, e in
                     guard p.win != nil, let q, let w = q.win else { fail(e ?? "That chat is not in Ghostdesk."); return }
                     if p === q { fail("Those are the same chat."); return }
+                    if !ai.isEmpty, p === Desk.shared.keyboard, !Desk.inView(w.window) {
+                        fail("the user is typing in \(p.name), and the user can't see the window it would move to. Try again later."); return
+                    }
                     Desk.shared.join(p, into: w); reply(["ok": "joined"])
                 }
             }
@@ -363,7 +394,7 @@ final class Server {
         case "close":
             hands(closing: true) { p, _, _ in
                 guard let p else { fail("That chat is not in Ghostdesk."); return }
-                p.close(); reply(["ok": "closed"])
+                Desk.shared.keepingKeyboard(ai.isEmpty) { p.close() }; reply(["ok": "closed"])
             }
         case "doing": if let me { Scan.shared.note(text, me); reply(["ok": "noted"]) } else { fail("Could not tell which chat this came from.") }
         case "shot": pane(picture)
@@ -398,16 +429,21 @@ final class Server {
                 let was = view.backForwardList.currentItem, end = Date() + 10
                 view.goBack()
                 func look() {
-                    if view.isLoading || view.backForwardList.currentItem === was, Date() < end {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: look)
-                    } else { reply(["ok": "back"]) }
+                    let item = view.backForwardList.currentItem
+                    if view.isLoading || item === was, Date() < end { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: look); return }
+                    // The list moves at once, so only the page itself knows whether it was replaced.
+                    page(p, """
+                        if (late && location.href !== late) throw new Error('The page before is still loading after 10 seconds. Still showing: ' + location.href);
+                        return 'back\\nNow on: ' + document.title + '\\n' + location.href;
+                        """, ["what": "text", "late": view.isLoading ? item?.url.absoluteString ?? "" : ""])
                 }
                 look()
             case "js": page(p, r["js"] as? String ?? "")
             default: page(p, Self.pageJS, ["what": text, "ref": r["ref"] as? String ?? "", "value": r["value"] as? String ?? ""])
             }
         case "name": pane { Nickname.set($0, text); reply(["ok": $0.name]) }
-        case "changes": reply(["ok": String(web(.changes, from, cwd: r["cwd"] as? String).id)])
+        case "made": Made.handle(r, from, reply)
+        case "changes": reply(["ok": String(web(.changes, from, cwd: r["cwd"] as? String, owner: owner).id)])
         // Used by the self-check: runs the same "are these stacked?" rule the mouse drag uses.
         case "stack-test" where Desk.hidden:
             pane { p in
@@ -420,27 +456,34 @@ final class Server {
                     reply(["ok": hit])
                 }
             }
+        case "story":
+            resolve(to, for: me?.id, fuzzy: true) { _, c, e in
+                guard let c else { fail(e ?? "That is not a chat."); return }
+                Story.of(c) { d, why in if let d { reply(["ok": d]) } else { fail(why ?? "No story.") } }
+            }
         default: if !SelfTest.handle(r, reply) { fail("Unknown command") }
         }
     }
 
-    /// Turns NaN, Infinity and dates into text so a reply can be written as JSON.
-    private static func jsonReady(_ v: Any) -> Any {
-        if let d = v as? Date { return ISO8601DateFormatter().string(from: d) }
+    private static let dates: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions.insert(.withFractionalSeconds); return f }()
+    /// Turns what JSON can't hold into text: NaN, Infinity, dates, half an emoji, and a value inside itself.
+    /// `left` is how many more values may go in. A small loop of shared lists can stand for billions.
+    private static func jsonReady(_ v: Any, _ left: inout Int, _ above: [AnyObject] = []) -> Any {
+        left -= 1
+        if left < 0 { return "" }
+        if let s = v as? String { return String(decoding: s.utf16, as: UTF16.self) }
         if let n = v as? NSNumber {
             let x = n.doubleValue
-            if x.isNaN { return "NaN" }
-            if x == .infinity { return "Infinity" }
-            if x == -.infinity { return "-Infinity" }
-            return n
+            if x.isFinite { return n }
+            return x.isNaN ? "NaN" : x > 0 ? "Infinity" : "-Infinity"
         }
-        if let a = v as? [Any] { return a.map(jsonReady) }
-        if let m = v as? [String: Any] { return m.mapValues(jsonReady) }
-        if let a = v as? NSArray { return a.map { jsonReady($0) } }
-        if let m = v as? NSDictionary {
-            var out: [String: Any] = [:]
-            m.forEach { k, val in if let k = k as? String { out[k] = jsonReady(val) } }
-            return out
+        if let d = v as? Date { return d.timeIntervalSince1970.isNaN ? "Invalid Date" : dates.string(from: d) }
+        let me = v as AnyObject
+        if above.contains(where: { $0 === me }) { return "[Circular]" }
+        if above.count > 100 { return "…" }
+        if let a = v as? [Any] { return a.map { jsonReady($0, &left, above + [me]) } }
+        if let m = v as? [String: Any] {
+            return Dictionary(m.map { (String(decoding: $0.utf16, as: UTF16.self), jsonReady($1, &left, above + [me])) }) { a, _ in a }
         }
         return v
     }
@@ -451,20 +494,27 @@ final class Server {
     const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.display !== 'none'; };
     const where = () => { const d = document.scrollingElement; return d && d.scrollHeight > innerHeight + 5 ? `scrolled ${Math.round(d.scrollTop)} of ${d.scrollHeight - innerHeight}` : ''; };
     const secret = e => e.type === 'password' || /passw|one-time-code|cc-(number|csc)/i.test([e.name, e.id, e.autocomplete].join(' '));
+    const label = e => short(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || (e.tagName === 'SELECT' || e.isContentEditable ? '' : e.innerText ?? e.textContent) || e.placeholder || e.getAttribute('data-placeholder') || e.title || (e.querySelector && e.querySelector('img[alt]') || {}).alt || e.name || e.id, 90);
     // Frames from the same site and open shadow roots count as part of the page.
     const roots = [document], closed = [];
     for (let i = 0; i < roots.length; i++) for (const e of roots[i].querySelectorAll('*')) {
       if (e.shadowRoot) roots.push(e.shadowRoot);
-      if (e.tagName === 'IFRAME' && vis(e)) { let d = null; try { d = e.contentDocument; } catch {} if (d) roots.push(d); else closed.push(e.src); }
+      if (e.tagName === 'IFRAME' && (vis(e) || what === 'errors')) { let d = null; try { d = e.contentDocument; } catch {} if (d) roots.push(d); else closed.push(e.src); }
     }
     if (what === 'text') {
-      const shown = r => r.body ? r.body.innerText : [...r.childNodes].filter(n => !/^(STYLE|SCRIPT|TEMPLATE)$/.test(n.nodeName)).map(n => n.innerText ?? n.textContent).join('\n');
+      // innerText of a part that is not drawn gives its hidden words. What fills a slot is in the page's own text already.
+      const bare = e => getComputedStyle(e).display === 'contents';
+      const drawn = e => !e || (bare(e) ? drawn(e.parentElement || e.getRootNode().host) : e.getClientRects().length > 0);
+      const words = n => [...n.childNodes].map(c => c.nodeType === 3 ? c.data : c.nodeType !== 1 ? '' : bare(c) ? (c.assignedNodes?.().length ? '' : words(c))
+        : drawn(c) ? c.innerText ?? c.textContent : '').filter(t => t.trim()).join('\n');
+      const shown = r => r.body ? r.body.innerText : drawn(r.host) ? words(r) : '';
       const t = roots.map(shown).filter(Boolean).join('\n\n');
       return document.title + '\n' + location.href + '\n\n' + t.slice(0, 30000) + (t.length > 30000 ? `\n… ${t.length - 30000} more letters` : '');
     }
     if (what === 'errors') {
       const all = roots.flatMap(r => r.defaultView?.__gdeskErrors || []);
-      const unread = closed.slice(0, 5).map(u => 'A frame could not be checked' + (u ? ': ' + short(u, 200) : '') + '.');
+      const unread = closed.slice(0, 5).map(u => 'A frame could not be checked' + (u ? ': ' + short(u, 200) : ''));
+      if (closed.length > 5) unread.push(`… and ${closed.length - 5} more frames`);
       if (!all.length) return unread.length ? [...unread, 'The rest of the page has no errors: ' + location.href].join('\n') : 'No errors since this page loaded: ' + location.href;
       const out = all.map((e, i) => `${i + 1}. ${e.what.trim().replace(/\n/g, '\n   ')}` + (e.where && !e.what.includes(e.where) ? '\n   ' + e.where : '') + (e.times > 1 ? `\n   ${e.times} times` : ''));
       if (location.protocol === 'file:' && all.some(e => e.what === 'Script error.')) {
@@ -478,15 +528,15 @@ final class Server {
     }
     if (what === 'look') {
       const pick = 'a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=menuitem],[role=option],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[contenteditable=plaintext-only],[onclick]';
-      const all = window.__gdesk = [], out = []; let more = 0;
+      const all = window.__gdesk = [], out = []; let more = 0; all.said = [];
       for (const r of roots) for (const e of r.querySelectorAll(pick)) {
         // A file or check box is often hidden behind a nicer label.
         if (e.type === 'hidden' || !(vis(e) || e.type === 'file' || [...(e.labels || [])].some(vis))) continue;
         if (all.length >= 300) { more++; continue; }
         all.push(e);
         const tag = e.tagName, box = /^(checkbox|radio)$/.test(e.type), typed = 'value' in e && !/^(BUTTON|LI)$/.test(tag) && !box;
-        const kind = tag === 'INPUT' ? e.type : tag === 'A' ? 'link' : e.isContentEditable ? 'textbox' : e.getAttribute('role') || tag.toLowerCase();
-        const name = short(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || (tag === 'SELECT' || e.isContentEditable ? '' : e.innerText) || e.placeholder || e.getAttribute('data-placeholder') || e.title || (e.querySelector && e.querySelector('img[alt]') || {}).alt || e.name || e.id, 90);
+        const kind = tag === 'INPUT' ? e.type : tag === 'A' ? 'link' : e.isContentEditable ? 'textbox' : short(e.getAttribute('role'), 30) || tag.toLowerCase();
+        const name = label(e); all.said.push(name);
         let s = `[${all.length}] ${kind} ${name}`;
         if (secret(e)) s += e.value ? ' (filled, hidden)' : ' (empty)';
         else if (tag === 'SELECT') s += ` = ${short([...e.selectedOptions].map(o => o.text).join(', '), 60)} (choices: ${[...e.options].slice(0, 12).map(o => short(o.text, 30)).join(' | ')}${e.options.length > 12 ? ' | …' : ''})`;
@@ -513,10 +563,13 @@ final class Server {
       e.scrollBy({top: e.clientHeight * by, behavior: 'instant'});
       return `scrolled, at ${Math.round(e.scrollTop)} of ${e.scrollHeight - e.clientHeight}`;
     }
-    const e = (window.__gdesk || [])[ref - 1];
-    if (!e || !e.isConnected) throw new Error(`No item ${ref} on this page now. Run: gdesk page look`);
+    const all = window.__gdesk || [], e = all[ref - 1], w = e?.ownerDocument.defaultView; // no window: its frame is gone
+    if (!e?.isConnected || !w) throw new Error(`No item ${ref} on this page now. Run: gdesk page look`);
     if (e.disabled) throw new Error(`Item ${ref} is disabled`);
-    const w = e.ownerDocument.defaultView;
+    // Pages reuse a button for something else, so "Keep" can be "Delete" by now. Only the first use is checked: using it may change what it says.
+    const said = all.said[ref - 1], now = label(e);
+    all.said[ref - 1] = null;
+    if (said != null && now !== said) throw new Error(`Item ${ref} was "${said}" and now says "${now}", so nothing was done. If that is right, do it again. If not, run: gdesk page look`);
     e.scrollIntoView({block: 'center', behavior: 'instant'});
     const click = () => {
       const r = e.getBoundingClientRect(), o = {bubbles: true, cancelable: true, composed: true, view: w, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, button: 0};

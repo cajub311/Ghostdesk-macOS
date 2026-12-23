@@ -1,17 +1,28 @@
 import AppKit
 
+/// What is held down right now, whichever app it is meant for. A test puts in its own.
+struct Hands {
+    var flags: NSEvent.ModifierFlags, button: Bool, keys: UInt32, front: Bool
+    static var pretend: Hands?
+    static var now: Hands {
+        pretend ?? Hands(flags: NSEvent.modifierFlags, button: NSEvent.pressedMouseButtons != 0,
+                         keys: CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown), // how many so far
+                         front: NSApp.isActive && NSApp.modalWindow == nil)
+    }
+}
+
 /// Hold ⌃⌘ to see the shortcuts. Help and `gdesk keys` use the same list, read from the menus at that moment.
 enum Keys {
+    struct Row { let keys, said, title: String }
+    typealias Group = (name: String, rows: [Row])
     private static var panel: NSPanel?
     private static var ticket = 0
-    private static var stay = false
-    private static var monitors: [Any] = []
+    private static var stay = false // opened from Help, so nothing has to be held
+    private static var monitor: Any?
     private static let menu = Menu()
-    static var columns = 1
-    static var text: String { labels() }
 
     private final class Menu: NSObject {
-        @objc func open() { Keys.help() }
+        @objc func open() { if (!Desk.hidden || Hands.pretend != nil), Hands.now.front { show(stay: true) } }
     }
     private final class Sheet: NSPanel {
         override var canBecomeKey: Bool { false }
@@ -20,149 +31,65 @@ enum Keys {
 
     static func start() {
         helpMenu()
-        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in hide() }
+        for n in [NSApplication.didResignActiveNotification, NSMenu.didBeginTrackingNotification] {
+            NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { _ in hide() }
+        }
         guard !Desk.hidden else { return } // a test copy must not watch their keys
-        let watch: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown]
-        if let m = NSEvent.addLocalMonitorForEvents(matching: watch, handler: { e in see(e); return e }) { monitors.append(m) }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { see($0) ? $0 : nil }
     }
 
     static func list() -> String {
-        groups().map { g in ([g.0] + g.1.map { "\($0.0)  \($0.1)" }).joined(separator: "\n") }.joined(separator: "\n\n")
+        groups().map { g in ([g.name] + g.rows.map { "\($0.keys)  \($0.title)" }).joined(separator: "\n") }.joined(separator: "\n\n")
     }
 
     static func handle(_ reply: Server.Reply) { reply(["ok": list()]) }
 
-    static func test(_ r: [String: Any], _ reply: Server.Reply) {
-        let what = r["text"] as? String ?? ""
-        if what == "hide" { stay = false; hide() }
-        else if what == "help" {
-            let found = NSApp.mainMenu?.items.contains { $0.submenu?.items.contains { $0.title == "Keyboard Shortcuts" } == true } == true
-            if !found { reply(["error": "Help > Keyboard Shortcuts is missing"]); return }
-            help(test: true)
-        } else { show(stay: true, test: true) }
-        let f = panel?.frame ?? .zero
-        let s = (Desk.shared.front?.window.screen ?? NSScreen.main)?.visibleFrame ?? .zero
-        reply(["ok": ["text": labels(), "open": panel?.isVisible == true, "key": panel?.isKeyWindow == true,
-                      "columns": columns, "frame": [f.minX, f.minY, f.width, f.height].map { Double($0) },
-                      "screen": [s.minX, s.minY, s.width, s.height].map { Double($0) }] as [String: Any]])
-    }
-
-    static func help(test: Bool = false) {
-        if Desk.hidden && !test { return }
-        show(stay: true, test: test)
-    }
-
     private static func helpMenu() {
         guard let bar = NSApp.mainMenu else { return }
-        let help = bar.items.first(where: { $0.submenu?.title == "Help" || $0.title == "Help" })?.submenu ?? {
-            let m = NSMenu(title: "Help")
-            let top = NSMenuItem(); top.submenu = m; bar.addItem(top); NSApp.helpMenu = m
-            return m
-        }()
-        if help.items.contains(where: { $0.title == "Keyboard Shortcuts" }) { return }
+        let help = NSMenu(title: "Help"), top = NSMenuItem()
         let i = NSMenuItem(title: "Keyboard Shortcuts", action: #selector(Menu.open), keyEquivalent: "")
         i.target = menu
         help.addItem(i)
+        top.submenu = help
+        bar.addItem(top)
+        NSApp.helpMenu = help
     }
 
-    private static func see(_ e: NSEvent) {
-        if stay, panel != nil {
-            if e.type == .keyDown, e.keyCode == 53 { hide() }
-            if e.type == .leftMouseDown || e.type == .rightMouseDown { hide() }
-            return
+    /// Every key and click in this app comes past here first. False keeps it from what is under the list.
+    private static func see(_ e: NSEvent) -> Bool {
+        if e.type == .flagsChanged {
+            if stay { return true }
+            if !held(e.modifierFlags) { hide() } else if panel == nil { arm() }
+            return true
         }
-        if e.type == .keyDown {
-            ticket += 1
-            if panel != nil { hide() }
-            return
-        }
-        guard e.type == .flagsChanged else { return }
-        if panel != nil {
-            if !held(e.modifierFlags) { hide() }
-            return
-        }
-        if held(e.modifierFlags), NSApp.isActive { arm() } else { ticket += 1 }
+        // Escape would stop the AI in the chat, and ⌘W would close the chat.
+        let forList = stay && e.type == .keyDown && (e.keyCode == 53
+            || e.modifierFlags.intersection(four) == .command && e.charactersIgnoringModifiers == "w")
+        hide()
+        return !forList
     }
 
-    private static func held(_ f: NSEvent.ModifierFlags) -> Bool {
-        f.intersection([.shift, .control, .option, .command]) == [.control, .command]
+    private static let four: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
+    private static func held(_ f: NSEvent.ModifierFlags) -> Bool { f.intersection(four) == [.control, .command] }
+    /// Still only ⌃⌘: no drag, no other app in front, and no key since then, not even one another app took.
+    private static func waiting(_ keys: UInt32) -> Bool {
+        let h = Hands.now
+        return held(h.flags) && !h.button && h.keys == keys && h.front
     }
 
     private static func arm() {
         ticket += 1
-        let t = ticket
+        let mine = ticket, keys = Hands.now.keys
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            guard ticket == t, held(NSEvent.modifierFlags), NSApp.isActive, !Desk.hidden else { return }
+            guard ticket == mine, waiting(keys) else { return }
             show(stay: false)
-        }
-    }
-
-    private static func show(stay hold: Bool, test: Bool = false) {
-        if Desk.hidden && !test { return }
-        if !test, !NSApp.isActive { return }
-        stay = hold
-        ticket += 1
-        let bits = groups()
-        let screen = (Desk.shared.front?.window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1470, height: 890)
-        let row: CGFloat = 26, head: CGFloat = 28, pad: CGFloat = 22, colW: CGFloat = 320
-        let lines = bits.reduce(0) { $0 + 1 + $1.1.count }
-        var cols = 2
-        while cols < 4, CGFloat((lines + cols - 1) / cols) * row + pad * 2 + 36 > screen.height - 24 { cols += 1 }
-        columns = cols
-        let per = max(1, (lines + cols - 1) / cols)
-        var buckets: [[(String, [(String, String)])]] = Array(repeating: [], count: cols)
-        var n = 0, c = 0
-        for g in bits {
-            let need = 1 + g.1.count
-            if n > 0, n + need > per, c < cols - 1 { c += 1; n = 0 }
-            buckets[c].append(g)
-            n += need
-        }
-        let used = buckets.filter { !$0.isEmpty }
-        columns = max(1, used.count)
-        let colH = used.map { col in col.reduce(CGFloat(0)) { $0 + head + CGFloat($1.1.count) * row } }.max() ?? row
-        let size = NSSize(width: min(screen.width - 24, pad * 2 + CGFloat(columns) * colW),
-                          height: min(screen.height - 24, pad * 2 + colH + 8))
-        let p = panel ?? Sheet(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        p.styleMask = [.borderless, .nonactivatingPanel]
-        p.isFloatingPanel = true
-        p.becomesKeyOnlyIfNeeded = true
-        p.hidesOnDeactivate = true
-        p.level = .floating
-        p.isReleasedWhenClosed = false
-        p.appearance = NSAppearance(named: .darkAqua)
-        p.backgroundColor = NSColor(white: 0.08, alpha: 0.96)
-        p.isOpaque = false
-        p.hasShadow = true
-        p.contentView?.wantsLayer = true
-        p.contentView?.layer?.cornerRadius = 12
-        p.contentView?.layer?.backgroundColor = NSColor(white: 0.08, alpha: 0.96).cgColor
-        p.contentView?.subviews.forEach { $0.removeFromSuperview() }
-        p.setContentSize(size)
-        for (i, col) in used.enumerated() {
-            var y = size.height - pad
-            let x = pad + CGFloat(i) * colW
-            for g in col {
-                y -= head
-                label(g.0, on: p, at: NSRect(x: x, y: y, width: colW - 16, height: 22), size: 13, weight: .semibold, dim: true)
-                for row_ in g.1 {
-                    y -= row
-                    label("\(row_.0)  \(row_.1)", on: p, at: NSRect(x: x, y: y, width: colW - 16, height: 22), size: 17, weight: .regular, dim: false)
-                }
+            // Letting go while Spotlight or the lock screen has the keyboard is never heard here, so look. Only while it shows.
+            let shown = ticket
+            let look = Timer(timeInterval: 0.1, repeats: true) { t in
+                if ticket != shown { t.invalidate() } else if !waiting(keys) { hide() }
             }
+            RunLoop.main.add(look, forMode: .common)
         }
-        var f = NSRect(origin: .zero, size: size)
-        if let w = Desk.shared.front?.window ?? Desk.shared.windows.last?.window {
-            f.origin = NSPoint(x: w.frame.midX - size.width / 2, y: w.frame.midY - size.height / 2)
-        } else {
-            f.origin = NSPoint(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2)
-        }
-        f.origin.x = min(max(f.minX, screen.minX + 8), screen.maxX - size.width - 8)
-        f.origin.y = min(max(f.minY, screen.minY + 8), screen.maxY - size.height - 8)
-        p.setFrame(f, display: true)
-        panel = p
-        p.orderFrontRegardless()
-        if Desk.hidden { p.alphaValue = 0; p.ignoresMouseEvents = true }
     }
 
     private static func hide() {
@@ -172,71 +99,171 @@ enum Keys {
         panel = nil
     }
 
-    private static func label(_ s: String, on p: NSPanel, at r: NSRect, size: CGFloat, weight: NSFont.Weight, dim: Bool) {
-        let t = NSTextField(labelWithString: s)
-        t.font = .systemFont(ofSize: size, weight: weight)
-        t.textColor = dim ? NSColor(white: 1, alpha: 0.55) : .white
-        t.lineBreakMode = .byTruncatingTail
-        t.frame = r
-        p.contentView?.addSubview(t)
-    }
+    /// The biggest text that fits, in as few columns as that takes. Groups stay whole and in order.
+    struct Layout {
+        var size: CGFloat = 15, columns: [[Group]] = [], keysWide: CGFloat = 0, wide: CGFloat = 0, box = NSSize.zero
+        var row: CGFloat { (size * 1.5).rounded() }
+        var head: CGFloat { (size * 1.6).rounded() }
+        var gap: CGFloat { (size * 0.7).rounded() }
+        static let pad: CGFloat = 24
+        func tall(_ c: [Group]) -> CGFloat { c.reduce(-gap) { $0 + gap + head + CGFloat($1.rows.count) * row } }
 
-    private static func labels() -> String {
-        guard let v = panel?.contentView else { return "" }
-        return v.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.filter { !$0.isEmpty }.joined(separator: "\n")
-    }
-
-    private static func groups() -> [(String, [(String, String)])] {
-        var out: [(String, [(String, String)])] = []
-        for top in NSApp.mainMenu?.items ?? [] {
-            guard let menu = top.submenu else { continue }
-            let name = menu.title.isEmpty ? top.title : menu.title
-            if skip(name) { continue }
-            var rows: [(String, String)] = []
-            collect(menu, into: &rows)
-            if !rows.isEmpty { out.append((name, rows)) }
-        }
-        return out
-    }
-
-    private static func collect(_ menu: NSMenu, into rows: inout [(String, String)]) {
-        for item in menu.items {
-            if item.isSeparatorItem || item.isHidden { continue }
-            if skip(item.title) { continue }
-            if let sub = item.submenu {
-                if skip(sub.title) { continue }
-                collect(sub, into: &rows)
-                continue
+        init(_ all: [Group], in screen: NSSize) {
+            for s in stride(from: CGFloat(20), through: 15, by: -1) {
+                size = s
+                let font = NSFont.systemFont(ofSize: s), rows = all.flatMap(\.rows)
+                func widest(_ t: [String]) -> CGFloat { (t.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0).rounded(.up) }
+                keysWide = widest(rows.map(\.keys)) + s
+                wide = keysWide + widest(rows.map(\.title)) + s * 2
+                for n in 2...4 {
+                    var most = all.map { tall([$0]) }.max() ?? 0
+                    repeat {
+                        columns = []
+                        for g in all {
+                            if let last = columns.last, tall(last + [g]) <= most { columns[columns.count - 1].append(g) } else { columns.append([g]) }
+                        }
+                        most += row / 2
+                    } while columns.count > n
+                    box = NSSize(width: CGFloat(columns.count) * wide + Self.pad * 2 - s, height: (columns.map(tall).max() ?? 0) + Self.pad * 2)
+                    if box.width <= screen.width - 24, box.height <= screen.height - 24 { return }
+                }
             }
-            if item.keyEquivalent.isEmpty { continue }
-            rows.append((glyphs(item), item.title))
         }
     }
 
-    private static func skip(_ title: String) -> Bool {
-        let t = title.replacingOccurrences(of: "…", with: "").trimmingCharacters(in: .whitespaces)
-        if t == "Services" || t == "Show All" || t.hasPrefix("Hide") || t.hasPrefix("About") { return true }
-        if t.contains("Dictation") || t.contains("Emoji") { return true }
-        return false
+    private static func show(stay hold: Bool) {
+        hide()
+        stay = hold
+        let over = (Desk.shared.front ?? Desk.shared.windows.last)?.window
+        let screen = (over?.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1470, height: 890)
+        let l = Layout(groups(), in: screen.size)
+        let p = Sheet(contentRect: NSRect(origin: .zero, size: l.box), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.title = "Keyboard Shortcuts"
+        p.level = .floating
+        p.hidesOnDeactivate = true
+        p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        p.isReleasedWhenClosed = false
+        p.appearance = NSAppearance(named: .darkAqua)
+        p.backgroundColor = .clear // the rounded view below is what shows
+        p.isOpaque = false
+        p.hasShadow = true
+        if Desk.hidden { p.alphaValue = 0; p.ignoresMouseEvents = true }
+        let v = p.contentView!
+        v.wantsLayer = true
+        v.layer?.cornerRadius = 14
+        v.layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.98).cgColor
+        v.layer?.borderWidth = 1
+        v.layer?.borderColor = NSColor(white: 1, alpha: 0.25).cgColor
+        let tab = NSMutableParagraphStyle()
+        tab.tabStops = [NSTextTab(textAlignment: .left, location: l.keysWide)]
+        for (i, column) in l.columns.enumerated() {
+            var y = l.box.height - Layout.pad
+            func label(_ s: String, _ font: NSFont, _ white: CGFloat, high: CGFloat, said: String) {
+                y -= high
+                let t = NSTextField(labelWithAttributedString: NSAttributedString(string: s, attributes: [
+                    .font: font, .foregroundColor: NSColor(white: white, alpha: 1), .paragraphStyle: tab]))
+                t.frame = NSRect(x: Layout.pad + CGFloat(i) * l.wide, y: y, width: l.wide - l.size, height: high)
+                t.cell?.setAccessibilityValue(said) // VoiceOver has no good word for ⌃ or ⌘
+                v.addSubview(t)
+            }
+            for g in column {
+                label(g.name, .systemFont(ofSize: max(15, l.size - 3), weight: .semibold), 0.72, high: l.head, said: g.name)
+                for r in g.rows { label(r.keys + "\t" + r.title, .systemFont(ofSize: l.size), 1, high: l.row, said: r.said + ", " + r.title) }
+                y -= l.gap
+            }
+        }
+        let at = over?.frame ?? screen
+        p.setFrameOrigin(NSPoint(x: min(max(at.midX - l.box.width / 2, screen.minX + 8), screen.maxX - l.box.width - 8),
+                                 y: min(max(at.midY - l.box.height / 2, screen.minY + 8), screen.maxY - l.box.height - 8)))
+        panel = p
+        p.orderFrontRegardless()
     }
 
-    private static func glyphs(_ item: NSMenuItem) -> String {
+    private static func groups() -> [Group] {
+        var out: [Group] = []
+        for m in (NSApp.mainMenu?.items ?? []).compactMap(\.submenu) {
+            var rows: [Row] = []
+            collect(m, into: &rows)
+            if m === NSApp.windowsMenu, !ShowKey.taken { rows.append(ShowKey.row) }
+            if !rows.isEmpty { out.append((m.title, rows)) }
+        }
+        return Array(out.dropFirst() + out.prefix(1)) // Settings and Quit last
+    }
+
+    private static func collect(_ menu: NSMenu, into rows: inout [Row]) {
+        for item in menu.items where !item.isHidden && !skip(item.title) {
+            if let sub = item.submenu { collect(sub, into: &rows); continue }
+            // Keys with 🌐 are the Mac's own, such as Fill and Center. macOS adds them to the Window menu.
+            if item.keyEquivalent.isEmpty || item.keyEquivalentModifierMask.contains(.function) { continue }
+            // Undo, Redo and Cut are for the canvas, web pages and text boxes. A terminal has no such thing.
+            let elsewhere = menu.title == "Edit" && item.target == nil && item.action.map(TermView.instancesRespond(to:)) == false
+            let k = keys(item)
+            rows.append(Row(keys: k.shown, said: k.said, title: item.title + (elsewhere ? " (not in a chat)" : "")))
+        }
+    }
+
+    private static func skip(_ t: String) -> Bool {
+        t == "Services" || t == "Show All" || t.hasPrefix("Hide") || t.hasPrefix("About") || t.contains("Dictation") || t.contains("Emoji")
+    }
+
+    private static func keys(_ item: NSMenuItem) -> (shown: String, said: String) {
         var mask = item.keyEquivalentModifierMask
-        var key = item.keyEquivalent
-        if key.count == 1, let c = key.first, c.isLetter, c.isUppercase { mask.insert(.shift); key = key.lowercased() }
-        var s = ""
-        if mask.contains(.control) { s += "⌃" }
-        if mask.contains(.option) { s += "⌥" }
-        if mask.contains(.shift) { s += "⇧" }
-        if mask.contains(.command) { s += "⌘" }
-        return s + name(of: key)
-    }
-
-    private static func name(of key: String) -> String {
+        let key = item.keyEquivalent
+        if key != key.lowercased() { mask.insert(.shift) } // a capital letter means Shift
         let named = ["\r": "↩", "\u{3}": "↩", "\t": "⇥", "\u{19}": "⇤", " ": "Space", "\u{1b}": "⎋",
                      "\u{8}": "⌫", "\u{7f}": "⌫", "\u{f700}": "↑", "\u{f701}": "↓", "\u{f702}": "←", "\u{f703}": "→"]
-        if let n = named[key] { return n }
-        if key.count == 1, let c = key.first, c.isLetter { return String(c).uppercased() }
-        return key
+        let last = named[key] ?? key.uppercased()
+        let mods = [(NSEvent.ModifierFlags.control, "⌃", "Control"), (.option, "⌥", "Option"), (.shift, "⇧", "Shift"), (.command, "⌘", "Command")].filter { mask.contains($0.0) }
+        return (mods.map(\.1).joined() + last, (mods.map(\.2) + [last]).joined(separator: " "))
+    }
+
+    /// What the user would do, in a test copy: `mods`, `button`, `keys` and `away` are how things stand, `text` is what this app hears of it.
+    static func test(_ r: [String: Any], _ reply: Server.Reply) {
+        let what = r["text"] as? String ?? ""
+        let mods = NSEvent.ModifierFlags(rawValue: UInt(r["mods"] as? Int ?? 0))
+        Hands.pretend = Hands(flags: mods, button: r["button"] != nil, keys: UInt32(r["keys"] as? Int ?? 0), front: r["away"] == nil)
+        var passed = true
+        func key(_ t: NSEvent.EventType) -> NSEvent? {
+            let c = r["key"] as? String ?? ""
+            return NSEvent.keyEvent(with: t, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: 0, context: nil,
+                                    characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: UInt16(r["code"] as? Int ?? 0))
+        }
+        switch what {
+        case "flags": if let e = key(.flagsChanged) { passed = see(e) }
+        case "key": if let e = key(.keyDown) { passed = see(e) }
+        case "click":
+            if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: 0, context: nil,
+                                          eventNumber: 0, clickCount: 1, pressure: 1) { passed = see(e) }
+        case "menu": NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSApp.mainMenu)
+        case "help":
+            guard let i = NSApp.helpMenu?.items.first(where: { $0.title == "Keyboard Shortcuts" }), let a = i.action, NSApp.sendAction(a, to: i.target, from: i)
+            else { reply(["error": "Help > Keyboard Shortcuts is missing"]); return }
+        case "mac": // an item the way macOS adds its own
+            guard let mine = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first(where: { $0.keyEquivalentModifierMask.contains(.function) }),
+                  let i = mine.copy() as? NSMenuItem else { reply(["error": "macOS added no keys of its own"]); return }
+            i.title = "Fill"; i.isHidden = false
+            NSApp.windowsMenu?.addItem(i)
+        case "fit":
+            let l = Layout(groups(), in: NSSize(width: r["w"] as? Double ?? 0, height: r["h"] as? Double ?? 0))
+            reply(["ok": ["size": Double(l.size), "columns": l.columns.count, "w": Double(l.box.width), "h": Double(l.box.height)]])
+            return
+        case "shot":
+            guard let v = panel?.contentView, let b = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(v.bounds.width) * 2, pixelsHigh: Int(v.bounds.height) * 2,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                  let c = NSGraphicsContext(bitmapImageRep: b) else { reply(["error": "nothing to see"]); return }
+            c.cgContext.scaleBy(x: 2, y: 2)
+            v.layer?.render(in: c.cgContext)
+            reply(["ok": b.representation(using: .png, properties: [:]).map(WebPane.save) ?? ""])
+            return
+        default: break
+        }
+        let labels = (panel?.contentView?.subviews ?? []).compactMap { $0 as? NSTextField }
+        func box(_ f: NSRect?) -> [Double] { [f?.minX, f?.minY, f?.width, f?.height].map { Double($0 ?? 0) } }
+        reply(["ok": ["open": panel?.isVisible == true, "key": panel?.isKeyWindow == true, "passed": passed,
+                      "text": labels.map { $0.stringValue.replacingOccurrences(of: "\t", with: "  ") }.joined(separator: "\n"),
+                      "said": labels.map { $0.cell?.accessibilityValue() ?? "" },
+                      "smallest": Double(labels.compactMap { ($0.attributedStringValue.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize }.min() ?? 0),
+                      "cut": labels.filter { $0.attributedStringValue.size().width > $0.frame.width || !$0.superview!.bounds.contains($0.frame) }.map(\.stringValue),
+                      "frame": box(panel?.frame), "screen": box((panel?.screen ?? NSScreen.main)?.visibleFrame)] as [String: Any]])
     }
 }

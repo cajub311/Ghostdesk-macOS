@@ -9,6 +9,7 @@ See everyone
   gdesk replies 3 8 [--json]      collect completed replies and show who is still busy
   gdesk read CHAT [--all]         what is on a chat's screen
   gdesk doctor [--json]           check the app, AI tools and chat matching
+  gdesk about                     which Ghostdesk is running, and if a newer one is installed
   gdesk files [words] [--shared]  find recent edits and overlaps, --in CHAT filters them
   gdesk recap [--attention]       see team progress or just questions and stopped turns
   gdesk watch 3 8 [--until done]  wait for a change in any listed chat or a given status
@@ -32,6 +33,8 @@ Work together
   gdesk tell CHAT "message"       message another chat (says who it is from). It stays on this Mac.
        Got a message that starts "[From ..."? It is from another AI. Reply only to questions,
        and only once. Never answer a thank-you or an "ok", or two AIs will talk forever.
+  gdesk next CHAT "job"           hold a job until that chat finishes its turn. gdesk next CHAT lists them
+       --drop N  or  --drop all     remove one held job, or all of them. At most 5 per chat
   gdesk new [AI] ["job"]          open a chat: claude, claude2, codex, grok, agy, cursor-agent, opencode...
        --join  in my window   --tab  as a tab   --cwd DIR   --copy NAME  own copy of the git project
        claude,codex,grok "job"  gives them all the same job, side by side in one window
@@ -60,6 +63,8 @@ Draw on the canvas beside you. Both people and assistants can draw here.
        all take color, width, id. Leave out x and y to put it below everything else.
   gdesk canvas read | shot [ID...] | remove ID... | clear      Remove your own old items. clear takes everyone's.
 Browser and code
+  gdesk made PATH                 this is what you made for them. No path lists the last 10
+       --in CHAT  list that chat. PATH can be a page, picture, game, app, folder or address
   gdesk browse ADDRESS            opens beside you, reuses your own browser
   gdesk page look|text|errors|shot|back|scroll [up] | click N | fill N "text" | enter N | js "return ..."
   gdesk page wait "text" [--timeout SECONDS]  wait for page text, default 10 seconds
@@ -189,6 +194,7 @@ def new(args):
     join, tab = flag(args, "--join"), flag(args, "--tab")
     cwd = os.path.abspath(os.path.expanduser(flag(args, "--cwd", True) or os.getcwd()))
     copy = flag(args, "--copy", True)
+    beside = flag(args, "--beside", True)
     stop_at_typos(args[:1])
     for a in args[1:]:  # "--coppy menu-fix" is a slip, not part of the job
         if near := a.startswith("--") and difflib.get_close_matches(a, ["--join", "--tab", "--cwd", "--copy"], 1, 0.75):
@@ -224,11 +230,13 @@ def new(args):
             print("copy:", folders[i], file=sys.stderr)
     elif len(team) > 1:
         print("They share one folder. Use --copy NAME if they will change files.", file=sys.stderr)
+    if beside and not beside.isdigit():
+        sys.exit("--beside needs a chat number, such as --beside 3")
     ids = []
     for run, folder in zip(team, folders):
         if len(args) > 1:
             run = with_job(run, " ".join(args[1:]))
-        where = dict(join=True, beside=int(ids[0])) if ids else dict(join=join, tab=tab)
+        where = dict(join=True, beside=int(ids[0])) if ids else dict(join=True, beside=int(beside)) if beside else dict(join=join, tab=tab)
         ids.append(ask("new", run=run, cwd=folder, job=len(args) > 1, **where))
     print(*ids)
 
@@ -249,8 +257,10 @@ def check_chat(args):
         print("Recent files  " + ", ".join(map(clean, c["files"])))
     if status == "needs you":
         print("Waiting for your input. Check the question in the chat before continuing.")
+    elif status == "paused":
+        print(clean(c.get("reason") or (("Paused until " + c["until"]) if c.get("until") else "Paused for a usage limit.")))
     elif status in ("failed", "interrupted"):
-        print("The turn stopped without finishing. Check the chat for the error or retry there.")
+        print(clean(c["reason"]) if c.get("reason") else "The turn stopped without finishing. Check the chat for the error or retry there.")
     elif not c.get("matched"):
         print("No matching conversation log yet. This status may be estimated from the screen.")
     elif status == "done":
@@ -270,11 +280,15 @@ def wait(args):
     except ValueError:
         sys.exit(usage + ("\nSeveral chats go together with commas: gdesk wait 3,4,5" if len(args) > 2 else ""))
     chats = {c["id"]: c for c in [ask("find", to=x) for x in args[0].split(",")]}
-    alone, start, seen, bad = len(chats) == 1, time.monotonic(), {}, False
+    alone, start, seen, bad, told = len(chats) == 1, time.monotonic(), {}, False, set()
 
     def ended(c):
         """One word for how it ended and a sentence if that is a problem, or None while it is still going."""
         i, s = c["id"], c["status"]
+        if s == "paused" and i not in told:
+            told.add(i)
+            until = c.get("until") or ""
+            print(("paused until " + until) if until else "paused", file=sys.stderr, flush=True)
         # Two calm looks in a row, so the gap before it starts working does not count as done.
         calm = seen[i] = seen.get(i, []) + [s] if s in ("done", "needs you", "failed", "interrupted") else []
         if calm[-2:] == [s, s]:
@@ -296,7 +310,7 @@ def wait(args):
             sys.exit(int(bad))
         left = start + seconds - time.monotonic()
         if left <= 0:
-            late = [c["status"] == "working" and "still working" or f"Can't tell yet. It may not be running an AI. See: gdesk read {i}" for i, c in chats.items()]
+            late = [c["status"] == "working" and "still working" or c["status"] == "paused" and (("paused until " + c["until"]) if c.get("until") else "paused") or f"Can't tell yet. It may not be running an AI. See: gdesk read {i}" for i, c in chats.items()]
             sys.exit(late[0] if alone else "\n".join(f"#{i}: {x}" for i, x in zip(chats, late)))
         time.sleep(min(2.5, max(0.1, left)))
         for i in list(chats):  # by number, so a new title or a second match can't confuse it
@@ -643,6 +657,25 @@ def panel(name, target=None):
     print(was)
 
 
+def made(args):
+    inn = flag(args, "--in", True)
+    stop_at_typos(args)
+    if inn is not None:
+        if args:
+            sys.exit("Usage: gdesk made --in CHAT")
+        print(ask("made", to=str(inn)))
+        return
+    if not args:
+        print(ask("made"))
+        return
+    path = " ".join(args)
+    low = path.lower()
+    if not (low.startswith("http://") or low.startswith("https://") or low == "localhost"
+            or low.startswith("localhost:") or low.startswith("localhost/")):
+        path = os.path.abspath(os.path.expanduser(path))
+    print(ask("made", text=path))
+
+
 def browse(args):
     need(args, 1, "browse ADDRESS")
     to = " ".join(args)
@@ -658,6 +691,19 @@ def changes(args):
     if not os.path.isdir(folder):
         sys.exit(f"No folder {folder}")
     print(ask("changes", cwd=folder))
+
+
+def next_job(args):
+    drop = flag(args, "--drop", True)
+    stop_at_typos(args)
+    name = os.environ.get("GDESK_NAME", "another chat")
+    if drop:
+        if len(args) != 1:
+            sys.exit("Usage: gdesk next CHAT --drop N   or   gdesk next CHAT --drop all")
+        return print(ask("next", to=args[0], text=drop, drop=True))
+    if len(args) < 1:
+        sys.exit("Usage: gdesk next CHAT [JOB] [--drop N]")
+    print(ask("next", to=args[0], text=" ".join(args[1:]), name=name))
 
 
 def canvas(args):
@@ -685,6 +731,11 @@ def main():
     elif cmd == "check": check_chat(args)
     elif cmd == "reply": print(ask("reply", to=one(args, "reply CHAT. For several: gdesk replies 3 4")))
     elif cmd == "replies": replies(args)
+    elif cmd == "about":
+        a = ask("about")
+        print("commit", a.get("commit") or "unknown")
+        if a.get("newer"):
+            print("A newer Ghostdesk is installed. Restart it from the Ghostdesk menu.")
     elif cmd == "me":
         as_json = flag(args, "--json")
         if args:
@@ -703,6 +754,7 @@ def main():
     elif cmd == "resume": resume(args)
     elif cmd == "doing": print(ask("doing", text=" ".join(args)))
     elif cmd == "tell": need(args, 2, "tell CHAT MESSAGE"); print(ask("tell", to=args[0], text=" ".join(args[1:]), name=os.environ.get("GDESK_NAME", "another chat")))
+    elif cmd == "next": next_job(args)
     elif cmd == "pull": show = flag(args, "--show"); stop_at_typos(args); print(ask("pull", to=one(args, "pull CHAT [--show]"), show=show))
     elif cmd == "type": asked = flag(args, "--asked"); need(args, 2, "type CHAT TEXT"); print(ask("send", to=args[0], text=" ".join(args[1:]), asked=asked))
     elif cmd == "key": asked = flag(args, "--asked"); need(args, 2, "key CHAT KEY", 2); print(ask("key", to=args[0], text=args[1], asked=asked))
@@ -719,6 +771,7 @@ def main():
         print(ask("keys"))
     elif cmd == "draw": draw(args)
     elif cmd == "canvas": canvas(args)
+    elif cmd == "made": made(args)
     elif cmd == "browse": browse(args)
     elif cmd == "page": page(args)
     elif cmd == "changes": changes(args)
@@ -732,8 +785,8 @@ def main():
         panel(args[0], target)
     elif run := addon(cmd, "run"): start(run, args)
     else:
-        names = ["who", "list", "me", "pin", "unpin", "reopen", "read", "check", "reply", "replies", "search", "history", "resume", "doing", "tell", "pull", "type", "key", "new", "wait",
-                 "join", "split-off", "show", "close", "shot", "spread", "keys", "draw", "canvas", "browse", "page", "changes", "raw",
+        names = ["who", "list", "me", "pin", "unpin", "reopen", "read", "check", "reply", "replies", "search", "history", "resume", "doing", "tell", "pull", "type", "key", "new", "wait", "about", "next",
+                 "join", "split-off", "show", "close", "shot", "spread", "keys", "draw", "canvas", "browse", "page", "changes", "raw", "made",
                  "help", "addons", "panel"]
         if os.path.isdir(MODULES):
             names += [m for m in os.listdir(MODULES) if addon(m, "run")]

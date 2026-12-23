@@ -136,7 +136,15 @@ try:
     chat = int(ask("new"))
     created.append(chat)
     ask("join", to=str(browser), text=str(chat))
+    # Bringing a joined window forward leaves the active pane unchanged.
+    # Select the chat through its header before sending either shortcut.
+    ask("test-front", to=chat)
+    x, y, width, height = state(chat)["box"]
+    for phase in ("down", "up"):
+        ask("test-mouse", to=chat, text=phase, x=x + width / 3, y=y + height - 14)
+    check("the chat has the keyboard before marking", until(lambda: state(chat)["typing"]))
     toggle(chat, "closed")
+    check("closing the tools keeps the keyboard in the chat", until(lambda: state(chat)["typing"]))
     check("tools really leave the page", ink("return !document.querySelector('[data-gdesk-ink]')"))
     toggle(chat, "circle")
     check("keyboard stays in chat", until(lambda: state(chat)["typing"]))

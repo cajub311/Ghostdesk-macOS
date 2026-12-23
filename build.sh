@@ -45,6 +45,7 @@ cat > $A/Info.plist <<P
 P
 # Where the add-ons live. plutil copes with any characters in the path.
 plutil -insert GhostdeskProject -string "$PWD" $A/Info.plist
+plutil -insert GhostdeskBuilt -string "$(date -u +%Y-%m-%dT%H:%M:%SZ)" $A/Info.plist
 # The commit it was made from, for `gdesk copies`. Left out if the files changed during the build.
 if [[ -n $was && $was == "$(made_of)" ]]; then
   plutil -insert GhostdeskCommit -string ${was%%$'\n'*} $A/Info.plist

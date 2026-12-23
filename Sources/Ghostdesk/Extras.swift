@@ -4,12 +4,15 @@ import Carbon
 /// ⌃⌥G from any app: show every Ghostdesk window, or hide them all.
 enum ShowKey {
     private static var key: EventHotKeyRef?
+    private(set) static var taken = false // by another app
+    static let row = Keys.Row(keys: "⌃⌥G", said: "Control Option G", title: "Show or Hide All Chats (from any app)")
     static func start() {
         guard !Desk.hidden else { return } // a test copy must not take a key from them
         var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in DispatchQueue.main.async { ShowKey.toggle() }; return noErr }, 1, &kind, nil, nil)
         let id = EventHotKeyID(signature: 0x67646b31, id: 1)
         if RegisterEventHotKey(UInt32(kVK_ANSI_G), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &key) != noErr {
+            taken = true
             NSLog("Ghostdesk: another app already uses control-option-G")
         }
     }
@@ -68,7 +71,7 @@ enum Nickname {
     }
     static func ask() {
         guard !Desk.hidden else { return }
-        RunLoop.main.perform(inModes: [.common]) { askNow() }
+        AppDelegate.box { askNow() }
     }
     private static func askNow() {
         guard let p = Desk.shared.front?.focused, p.kind == .chat else { return }
@@ -89,7 +92,7 @@ enum Handoff {
     static func targets(from p: Pane) -> [Pane] { Desk.shared.chats.filter { $0 !== p && !$0.agent.isEmpty } }
     static func ask() {
         guard !Desk.hidden else { return }
-        RunLoop.main.perform(inModes: [.common]) { askNow() }
+        AppDelegate.box { askNow() }
     }
     private static func askNow() {
         guard let p = Desk.shared.front?.focused, let text = (p.term?.selection).map(Server.clean), !text.isEmpty else {
